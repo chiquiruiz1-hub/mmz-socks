@@ -34,8 +34,8 @@ export const Hero: React.FC = () => (
             <MapPin className="w-4 h-4 text-yarn-mustard" aria-hidden="true" />
             <span className="text-sm text-white/85">Fábrica de calcetines en Pradoluengo</span>
           </div>
-          <h1 className="font-display font-bold tracking-tight leading-[1.02] mt-6 text-[2.6rem] sm:text-6xl lg:text-7xl">
-            Calcetines personalizados para tu marca,{' '}
+          <h1 className="font-display font-bold tracking-tight leading-[1.04] mt-6 text-[2.15rem] sm:text-5xl lg:text-6xl">
+            Calcetines personalizados desde Pradoluengo para tu marca,{' '}
             <span className="text-transparent bg-clip-text bg-gradient-to-r from-yarn-mustard via-yarn-coral to-yarn-mustard">club o evento</span>
           </h1>
           <p className="mt-6 text-base sm:text-lg text-white/70 max-w-xl mx-auto lg:mx-0 leading-relaxed">

@@ -33,12 +33,9 @@ export const App: React.FC = () => {
   const [isMobileStickyBarVisible, setIsMobileStickyBarVisible] = useState(false);
 
   // Carga diferida real del 3D: ni la escena del hilo ni el configurador 3D cargan Three.js o el GLB en portada
-  const [loadFlight, setLoadFlight] = useState(() =>
-    typeof window !== 'undefined' && window.location.hash === '#fabrica-3d'
-  );
-  const [loadConfigurator, setLoadConfigurator] = useState(() =>
-    typeof window !== 'undefined' && window.location.hash === '#configurador'
-  );
+  // Inicializados en false para garantizar hidratación idéntica al HTML prerrenderizado
+  const [loadFlight, setLoadFlight] = useState(false);
+  const [loadConfigurator, setLoadConfigurator] = useState(false);
   const flightTriggerRef = useRef<HTMLElement>(null);
   const configuratorTriggerRef = useRef<HTMLElement>(null);
 
@@ -97,6 +94,10 @@ export const App: React.FC = () => {
   // Activar la escena 3D del hilo solo cuando el usuario empieza a bajar hacia ella o navega a #fabrica-3d
   useEffect(() => {
     if (loadFlight) return;
+    if (window.location.hash === '#fabrica-3d') {
+      setLoadFlight(true);
+      return;
+    }
     const el = flightTriggerRef.current;
     if (!el) return;
 
@@ -133,6 +134,10 @@ export const App: React.FC = () => {
   // Activar el configurador 3D solo al acercarse a la sección o al pulsar cualquier enlace hacia #configurador
   useEffect(() => {
     if (loadConfigurator) return;
+    if (window.location.hash === '#configurador') {
+      setLoadConfigurator(true);
+      return;
+    }
     const el = configuratorTriggerRef.current;
 
     const io =
