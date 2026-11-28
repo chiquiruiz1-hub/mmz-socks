@@ -292,6 +292,226 @@ function repairCuffTopRim(geometry: THREE.BufferGeometry): void {
   geometry.computeVertexNormals();
 }
 
+interface SmoothSeamContour {
+  center: THREE.Vector3;
+  n: THREE.Vector3;
+  u: THREE.Vector3;
+  v: THREE.Vector3;
+  coeffs: number[];
+  maxR: number;
+}
+
+function solveSmallLinearSystem(A: number[][], b: number[]): number[] {
+  const n = b.length;
+  const M = A.map((row, i) => [...row, b[i]]);
+  for (let i = 0; i < n; i++) {
+    let maxR = i;
+    for (let r = i + 1; r < n; r++) {
+      if (Math.abs(M[r][i]) > Math.abs(M[maxR][i])) maxR = r;
+    }
+    [M[i], M[maxR]] = [M[maxR], M[i]];
+    const piv = M[i][i];
+    if (Math.abs(piv) < 1e-12) continue;
+    for (let j = i; j <= n; j++) M[i][j] /= piv;
+    for (let r = 0; r < n; r++) {
+      if (r === i) continue;
+      const f = M[r][i];
+      for (let j = i; j <= n; j++) M[r][j] -= f * M[i][j];
+    }
+  }
+  return M.map((row) => row[n]);
+}
+
+function computeSymEigen3x3(
+  xx: number,
+  xy: number,
+  xz: number,
+  yy: number,
+  yz: number,
+  zz: number
+): Array<{ val: number; vec: THREE.Vector3 }> {
+  const A = [
+    [xx, xy, xz],
+    [xy, yy, yz],
+    [xz, yz, zz],
+  ];
+  const V = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ];
+  for (let iter = 0; iter < 40; iter++) {
+    let p = 0;
+    let q = 1;
+    let mx = Math.abs(A[0][1]);
+    if (Math.abs(A[0][2]) > mx) {
+      p = 0;
+      q = 2;
+      mx = Math.abs(A[0][2]);
+    }
+    if (Math.abs(A[1][2]) > mx) {
+      p = 1;
+      q = 2;
+      mx = Math.abs(A[1][2]);
+    }
+    if (mx < 1e-12) break;
+    const phi = 0.5 * Math.atan2(2 * A[p][q], A[q][q] - A[p][p]);
+    const c = Math.cos(phi);
+    const s = Math.sin(phi);
+    const app = A[p][p];
+    const aqq = A[q][q];
+    const apq = A[p][q];
+    A[p][p] = c * c * app - 2 * s * c * apq + s * s * aqq;
+    A[q][q] = s * s * app + 2 * s * c * apq + c * c * aqq;
+    A[p][q] = 0;
+    A[q][p] = 0;
+    for (let r = 0; r < 3; r++) {
+      if (r !== p && r !== q) {
+        const arp = A[r][p];
+        const arq = A[r][q];
+        A[r][p] = A[p][r] = c * arp - s * arq;
+        A[r][q] = A[q][r] = s * arp + c * arq;
+      }
+      const vrp = V[r][p];
+      const vrq = V[r][q];
+      V[r][p] = c * vrp - s * vrq;
+      V[r][q] = s * vrp + c * vrq;
+    }
+  }
+  return [0, 1, 2]
+    .map((k) => ({
+      val: A[k][k],
+      vec: new THREE.Vector3(V[0][k], V[1][k], V[2][k]).normalize(),
+    }))
+    .sort((a, b) => a.val - b.val);
+}
+
+/**
+ * Ajusta una curva suave (plano exacto o armónicos de Fourier de orden 3) al contorno compartido
+ * entre el pie y el talón/puntera del GLB sin mover ningún vértice ni cambiar forma o medidas.
+ * Así el shader dibuja una unión tejida limpia por píxel en lugar de los triángulos dentados de la malla.
+ */
+function fitSmoothSeamContour(
+  partPos: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+  footVertKeys: Set<string>,
+  order: 0 | 3
+): SmoothSeamContour | null {
+  const key3 = (x: number, y: number, z: number) =>
+    `${Math.round(x * 2000)}_${Math.round(y * 2000)}_${Math.round(z * 2000)}`;
+
+  const seen = new Set<string>();
+  const pts: Array<[number, number, number]> = [];
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+
+  for (let i = 0; i < partPos.count; i++) {
+    const x = partPos.getX(i);
+    const y = partPos.getY(i);
+    const z = partPos.getZ(i);
+    cx += x;
+    cy += y;
+    cz += z;
+    const k = key3(x, y, z);
+    if (footVertKeys.has(k) && !seen.has(k)) {
+      seen.add(k);
+      pts.push([x, y, z]);
+    }
+  }
+  if (pts.length < 12 || partPos.count === 0) return null;
+
+  cx /= partPos.count;
+  cy /= partPos.count;
+  cz /= partPos.count;
+
+  let bx = 0;
+  let by = 0;
+  let bz = 0;
+  for (const p of pts) {
+    bx += p[0];
+    by += p[1];
+    bz += p[2];
+  }
+  bx /= pts.length;
+  by /= pts.length;
+  bz /= pts.length;
+
+  let xx = 0;
+  let xy = 0;
+  let xz = 0;
+  let yy = 0;
+  let yz = 0;
+  let zz = 0;
+  for (const p of pts) {
+    const dx = p[0] - bx;
+    const dy = p[1] - by;
+    const dz = p[2] - bz;
+    xx += dx * dx;
+    xy += dx * dy;
+    xz += dx * dz;
+    yy += dy * dy;
+    yz += dy * dz;
+    zz += dz * dz;
+  }
+
+  const eigs = computeSymEigen3x3(xx, xy, xz, yy, yz, zz);
+  const n = eigs[0].vec.clone();
+  if ((cx - bx) * n.x + (cy - by) * n.y + (cz - bz) * n.z < 0) {
+    n.negate();
+  }
+  const u = eigs[2].vec.clone();
+  const v = eigs[1].vec.clone();
+
+  const K = 1 + 2 * order;
+  const coeffs = new Array<number>(K).fill(0);
+
+  if (order > 0) {
+    const ATA = Array.from({ length: K }, () => new Array<number>(K).fill(0));
+    const ATb = new Array<number>(K).fill(0);
+    for (const p of pts) {
+      const dx = p[0] - bx;
+      const dy = p[1] - by;
+      const dz = p[2] - bz;
+      const pu = dx * u.x + dy * u.y + dz * u.z;
+      const pv = dx * v.x + dy * v.y + dz * v.z;
+      const pn = dx * n.x + dy * n.y + dz * n.z;
+      const ang = Math.atan2(pv, pu);
+      const phi = [
+        1,
+        Math.cos(ang),
+        Math.sin(ang),
+        Math.cos(2 * ang),
+        Math.sin(2 * ang),
+        Math.cos(3 * ang),
+        Math.sin(3 * ang),
+      ];
+      for (let i = 0; i < K; i++) {
+        ATb[i] += phi[i] * pn;
+        for (let j = 0; j < K; j++) {
+          ATA[i][j] += phi[i] * phi[j];
+        }
+      }
+    }
+    const solved = solveSmallLinearSystem(ATA, ATb);
+    for (let i = 0; i < K; i++) coeffs[i] = solved[i];
+  }
+
+  let maxPartR = 0;
+  for (let i = 0; i < partPos.count; i++) {
+    const r = Math.hypot(partPos.getX(i) - bx, partPos.getY(i) - by, partPos.getZ(i) - bz);
+    if (r > maxPartR) maxPartR = r;
+  }
+
+  return {
+    center: new THREE.Vector3(bx, by, bz),
+    n,
+    u,
+    v,
+    coeffs,
+    maxR: maxPartR + 0.055,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Lupa integrada DENTRO del visor 3D: lente circular que sigue al dedo o al
 // ratón sobre el calcetín, sin abrir ventana a pantalla completa ni recortar.
@@ -595,6 +815,28 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     toe: THREE.MeshPhysicalMaterial;
   } | null>(null);
 
+  const seamUniformsRef = useRef<{
+    uSeamEnabled: { value: number };
+    uHeelCenter: { value: THREE.Vector3 };
+    uHeelN: { value: THREE.Vector3 };
+    uHeelU: { value: THREE.Vector3 };
+    uHeelV: { value: THREE.Vector3 };
+    uHeelH0: { value: THREE.Vector4 };
+    uHeelH1: { value: THREE.Vector4 };
+    uToeCenter: { value: THREE.Vector3 };
+    uToeN: { value: THREE.Vector3 };
+    uToeU: { value: THREE.Vector3 };
+    uToeV: { value: THREE.Vector3 };
+    uToeMaxR: { value: number };
+    uFootUvBounds: { value: THREE.Vector4 };
+    uFootMap: { value: THREE.Texture | null };
+    uHeelToeColor: { value: THREE.Color };
+    uHeelToeSheenColor: { value: THREE.Color };
+    uHeelToeSheenRoughness: { value: number };
+    uFootSheenColor: { value: THREE.Color };
+    uFootSheenRoughness: { value: number };
+  } | null>(null);
+
   const qualityProfileRef = useRef<ViewerQualityProfile | null>(null);
   const normalMapLegRef = useRef<THREE.CanvasTexture | null>(null);
   const roughMapLegRef = useRef<THREE.CanvasTexture | null>(null);
@@ -730,6 +972,17 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       applySheen(mats.foot, cfg.footColor);
       applySheen(mats.heel, htColor);
       applySheen(mats.toe, htColor);
+
+      const seamU = seamUniformsRef.current;
+      if (seamU) {
+        seamU.uHeelToeColor.value.copy(htDisplay);
+        const htSp = computeCottonSheenParams(htColor);
+        seamU.uHeelToeSheenColor.value.copy(htSp.sheenColor).multiplyScalar(htSp.sheen);
+        seamU.uHeelToeSheenRoughness.value = htSp.sheenRoughness;
+        const footSp = computeCottonSheenParams(cfg.footColor);
+        seamU.uFootSheenColor.value.copy(footSp.sheenColor).multiplyScalar(footSp.sheen);
+        seamU.uFootSheenRoughness.value = footSp.sheenRoughness;
+      }
     }
 
     const pattern = cfg.pattern || {
@@ -1253,13 +1506,37 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     const initHtHex = config.heelToeColor || DEFAULT_HEEL_TOE_COLOR;
     const initHtColor = getRealisticDisplayColor(initHtHex);
     const initHtSheen = computeCottonSheenParams(initHtHex);
+    const initFootSheen = computeCottonSheenParams(config.footColor);
+
+    const seamUniforms = {
+      uSeamEnabled: { value: 0.0 },
+      uHeelCenter: { value: new THREE.Vector3() },
+      uHeelN: { value: new THREE.Vector3(1, 0, 0) },
+      uHeelU: { value: new THREE.Vector3(0, 1, 0) },
+      uHeelV: { value: new THREE.Vector3(0, 0, 1) },
+      uHeelH0: { value: new THREE.Vector4() },
+      uHeelH1: { value: new THREE.Vector4(0, 0, 0, 0.22) },
+      uToeCenter: { value: new THREE.Vector3() },
+      uToeN: { value: new THREE.Vector3(-1, 0, 0) },
+      uToeU: { value: new THREE.Vector3(0, 1, 0) },
+      uToeV: { value: new THREE.Vector3(0, 0, 1) },
+      uToeMaxR: { value: 0.35 },
+      uFootUvBounds: { value: new THREE.Vector4(0, 1, 0, 1) },
+      uFootMap: { value: footTexture as THREE.Texture | null },
+      uHeelToeColor: { value: initHtColor.clone() },
+      uHeelToeSheenColor: { value: initHtSheen.sheenColor.clone().multiplyScalar(initHtSheen.sheen) },
+      uHeelToeSheenRoughness: { value: initHtSheen.sheenRoughness },
+      uFootSheenColor: { value: initFootSheen.sheenColor.clone().multiplyScalar(initFootSheen.sheen) },
+      uFootSheenRoughness: { value: initFootSheen.sheenRoughness },
+    };
+    seamUniformsRef.current = seamUniforms;
 
     const heelMat = new THREE.MeshPhysicalMaterial({
       color: initHtColor.clone(),
-      roughness: 0.97,
+      roughness: 0.96,
       roughnessMap: roughMapHeel,
       metalness: 0,
-      envMapIntensity: 0.42,
+      envMapIntensity: 0.35,
       sheen: initHtSheen.sheen,
       sheenRoughness: initHtSheen.sheenRoughness,
       sheenColor: initHtSheen.sheenColor.clone(),
@@ -1267,14 +1544,13 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       normalScale: new THREE.Vector2(1.55, 1.55),
     });
 
-    const initFootSheen = computeCottonSheenParams(config.footColor);
     const footMat = new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(0xffffff),
       map: footTexture,
       roughness: 0.96,
       roughnessMap: roughMapFoot,
       metalness: 0,
-      envMapIntensity: 0.32,
+      envMapIntensity: 0.35,
       sheen: initFootSheen.sheen,
       sheenRoughness: initFootSheen.sheenRoughness,
       sheenColor: initFootSheen.sheenColor,
@@ -1282,48 +1558,215 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       normalScale: new THREE.Vector2(1.55, 1.55),
     });
 
-    // Mezcla suave de rizo (felpa mullida) exclusivamente en la planta del pie usando atributo aSoleWeight
-    // con normalMap + roughnessMap + aoMap propio para que se note claramente incluso sobre blanco puro al girar
-    if (
+    const toeMat = new THREE.MeshPhysicalMaterial({
+      color: initHtColor.clone(),
+      roughness: 0.96,
+      roughnessMap: roughMapToe,
+      metalness: 0,
+      envMapIntensity: 0.35,
+      sheen: initHtSheen.sheen,
+      sheenRoughness: initHtSheen.sheenRoughness,
+      sheenColor: initHtSheen.sheenColor.clone(),
+      normalMap: normalMapToe,
+      normalScale: new THREE.Vector2(1.55, 1.55),
+    });
+
+    // Unión tejida suave por píxel en el borde de talón y puntera (elimina el dentado de triángulos
+    // del escaneado original sin cambiar forma ni medidas) + rizo acolchado en la planta del pie.
+    const enableSoleRizo = Boolean(
       quality.enableSoleRizoShader &&
-      terryRizoPbr.normalMap &&
-      terryRizoPbr.roughnessMap &&
-      terryRizoPbr.aoMap
-    ) {
-      footMat.defines = { ...(footMat.defines || {}), USE_SOLE_RIZO: '' };
-      footMat.onBeforeCompile = (shader) => {
-        shader.uniforms.uTerryNormalMap = { value: terryRizoPbr.normalMap };
-        shader.uniforms.uTerryRoughnessMap = { value: terryRizoPbr.roughnessMap };
-        shader.uniforms.uTerryAoMap = { value: terryRizoPbr.aoMap };
+        terryRizoPbr.normalMap &&
+        terryRizoPbr.roughnessMap &&
+        terryRizoPbr.aoMap
+    );
+
+    const applySeamAndRizoShader = (
+      mat: THREE.MeshPhysicalMaterial,
+      role: 'foot' | 'heel' | 'toe'
+    ) => {
+      if (enableSoleRizo) {
+        mat.defines = { ...(mat.defines || {}), USE_SOLE_RIZO: '' };
+      }
+      mat.onBeforeCompile = (shader) => {
+        Object.assign(shader.uniforms, seamUniforms);
+        if (enableSoleRizo) {
+          shader.uniforms.uTerryNormalMap = { value: terryRizoPbr.normalMap };
+          shader.uniforms.uTerryRoughnessMap = { value: terryRizoPbr.roughnessMap };
+          shader.uniforms.uTerryAoMap = { value: terryRizoPbr.aoMap };
+        }
 
         shader.vertexShader = shader.vertexShader
           .replace(
             '#include <common>',
             `#include <common>
 attribute float aSoleWeight;
-varying float vSoleWeight;`
+varying float vSoleWeight;
+varying vec3 vSockLocalPos;`
           )
           .replace(
             '#include <begin_vertex>',
             `#include <begin_vertex>
-vSoleWeight = aSoleWeight;`
+vSoleWeight = aSoleWeight;
+vSockLocalPos = position;`
           );
+
+        const roleEvalBody =
+          role === 'heel'
+            ? `if ( uSeamEnabled < 0.5 ) return vec2( 1.0, 0.0 );
+  return mmzEvalHeelSeam( p );`
+            : role === 'toe'
+              ? `if ( uSeamEnabled < 0.5 ) return vec2( 1.0, 0.0 );
+  return mmzEvalToeSeam( p );`
+              : `if ( uSeamEnabled < 0.5 ) return vec2( 0.0, 0.0 );
+  vec2 hS = mmzEvalHeelSeam( p );
+  vec2 tS = mmzEvalToeSeam( p );
+  return vec2( max( hS.x, tS.x ), max( hS.y, tS.y ) );`;
+
+        const mapFragPatch =
+          role === 'foot'
+            ? `#include <map_fragment>
+vec2 mmzSeam = mmzComputeSeam( vSockLocalPos );
+float mmzSeamMask = mmzSeam.x;
+float mmzSeamGroove = mmzSeam.y;
+vec3 mmzFootCol = diffuseColor.rgb;
+#if defined( USE_SOLE_RIZO ) && defined( USE_NORMALMAP_TANGENTSPACE )
+  float mmzSoleMask = clamp( vSoleWeight, 0.0, 1.0 ) * ( 1.0 - mmzSeamMask );
+  float mmzSoleAo = texture2D( uTerryAoMap, vNormalMapUv * 0.62 ).r;
+  vec3 mmzRizoShade = mix( vec3(0.76, 0.79, 0.83), vec3(1.02, 1.02, 1.02), mmzSoleAo );
+  mmzFootCol *= mix( vec3(1.0), mmzRizoShade, mmzSoleMask );
+#endif
+float mmzColorDiff = length( uHeelToeColor - mmzFootCol );
+float mmzGrooveAmp = mix( 0.018, 0.065, clamp( mmzColorDiff * 1.35, 0.0, 1.0 ) );
+diffuseColor.rgb = mix( mmzFootCol, uHeelToeColor, mmzSeamMask ) * ( 1.0 - mmzGrooveAmp * mmzSeamGroove );`
+            : `#include <map_fragment>
+vec2 mmzSeam = mmzComputeSeam( vSockLocalPos );
+float mmzSeamMask = mmzSeam.x;
+float mmzSeamGroove = mmzSeam.y;
+vec3 mmzHtCol = diffuseColor.rgb;
+vec2 mmzFootUv = mmzComputeFootUv( vSockLocalPos );
+vec3 mmzFootCol = texture2D( uFootMap, mmzFootUv ).rgb;
+#if defined( USE_SOLE_RIZO ) && defined( USE_NORMALMAP_TANGENTSPACE )
+  float mmzSoleMask = clamp( vSoleWeight, 0.0, 1.0 ) * ( 1.0 - mmzSeamMask );
+  float mmzSoleAo = texture2D( uTerryAoMap, mmzFootUv * 14.0 * 0.62 ).r;
+  vec3 mmzRizoShade = mix( vec3(0.76, 0.79, 0.83), vec3(1.02, 1.02, 1.02), mmzSoleAo );
+  mmzFootCol *= mix( vec3(1.0), mmzRizoShade, mmzSoleMask );
+#endif
+float mmzColorDiff = length( mmzHtCol - mmzFootCol );
+float mmzGrooveAmp = mix( 0.018, 0.065, clamp( mmzColorDiff * 1.35, 0.0, 1.0 ) );
+diffuseColor.rgb = mix( mmzFootCol, mmzHtCol, mmzSeamMask ) * ( 1.0 - mmzGrooveAmp * mmzSeamGroove );`;
+
+        const rizoUvExpr =
+          role === 'foot' ? 'vNormalMapUv * 0.62' : 'mmzComputeFootUv( vSockLocalPos ) * 14.0 * 0.62';
+        const rizoRoughUvExpr =
+          role === 'foot' ? 'vRoughnessMapUv * 0.62' : 'mmzComputeFootUv( vSockLocalPos ) * 14.0 * 0.62';
+        const sheenBlendPatch =
+          role === 'foot'
+            ? `#include <lights_physical_fragment>
+#ifdef USE_SHEEN
+  material.sheenColor = mix( material.sheenColor, uHeelToeSheenColor, mmzSeamMask );
+  material.sheenRoughness = mix( material.sheenRoughness, uHeelToeSheenRoughness, mmzSeamMask );
+#endif`
+            : `#include <lights_physical_fragment>
+#ifdef USE_SHEEN
+  material.sheenColor = mix( uFootSheenColor, material.sheenColor, mmzSeamMask );
+  material.sheenRoughness = mix( uFootSheenRoughness, material.sheenRoughness, mmzSeamMask );
+#endif`;
 
         shader.fragmentShader = shader.fragmentShader
           .replace(
             '#include <common>',
             `#include <common>
+uniform float uSeamEnabled;
+uniform vec3 uHeelCenter;
+uniform vec3 uHeelN;
+uniform vec3 uHeelU;
+uniform vec3 uHeelV;
+uniform vec4 uHeelH0;
+uniform vec4 uHeelH1;
+uniform vec3 uToeCenter;
+uniform vec3 uToeN;
+uniform vec3 uToeU;
+uniform vec3 uToeV;
+uniform float uToeMaxR;
+uniform vec4 uFootUvBounds;
+uniform sampler2D uFootMap;
+uniform vec3 uHeelToeColor;
+uniform vec3 uHeelToeSheenColor;
+uniform float uHeelToeSheenRoughness;
+uniform vec3 uFootSheenColor;
+uniform float uFootSheenRoughness;
+#ifdef USE_SOLE_RIZO
 uniform sampler2D uTerryNormalMap;
 uniform sampler2D uTerryRoughnessMap;
 uniform sampler2D uTerryAoMap;
-varying float vSoleWeight;`
+#endif
+varying float vSoleWeight;
+varying vec3 vSockLocalPos;
+
+vec2 mmzComputeFootUv( vec3 p ) {
+  float u3d = 0.48 * p.x - 0.74 * p.y - 0.47 * p.z;
+  float v3d = -0.68 * p.x - 0.66 * p.y + 0.32 * p.z;
+  float uN = clamp( ( u3d - uFootUvBounds.x ) / uFootUvBounds.y, 0.002, 0.998 );
+  float vN = clamp( ( v3d - uFootUvBounds.z ) / uFootUvBounds.w, 0.002, 0.998 );
+  return vec2( uN, vN );
+}
+
+vec2 mmzEvalHeelSeam( vec3 p ) {
+  vec3 dp = p - uHeelCenter;
+  float distR = length( dp );
+  float pu = dot( dp, uHeelU );
+  float pv = dot( dp, uHeelV );
+  float pn = dot( dp, uHeelN );
+  float rad2d = length( vec2( pu, pv ) );
+  float ang = atan( pv, pu + 1e-6 );
+  float c1 = cos( ang );
+  float s1 = sin( ang );
+  float c2 = cos( 2.0 * ang );
+  float s2 = sin( 2.0 * ang );
+  float c3 = cos( 3.0 * ang );
+  float s3 = sin( 3.0 * ang );
+  float off = uHeelH0.x + uHeelH0.y * c1 + uHeelH0.z * s1 + uHeelH0.w * c2
+            + uHeelH1.x * s2 + uHeelH1.y * c3 + uHeelH1.z * s3;
+  float dRaw = pn - off;
+  float aa = max( 0.0016, fwidth( dRaw ) * 1.15 );
+  float nearSeam = smoothstep( 0.024, 0.006, abs( dRaw ) ) * smoothstep( 0.02, 0.05, rad2d );
+  float stitchRipple = ( sin( ang * 108.0 ) * 0.00042 + sin( ang * 216.0 + 1.1 ) * 0.00014 ) * nearSeam;
+  float dWoven = dRaw + stitchRipple;
+  float radialGuard = smoothstep( uHeelH1.w, uHeelH1.w - 0.035, distR );
+  float mask = smoothstep( -aa, aa, dWoven ) * radialGuard;
+  float groove = exp( -( dWoven * dWoven ) / ( 0.0019 * 0.0019 ) ) * radialGuard;
+  return vec2( mask, groove );
+}
+
+vec2 mmzEvalToeSeam( vec3 p ) {
+  vec3 dp = p - uToeCenter;
+  float distR = length( dp );
+  float pu = dot( dp, uToeU );
+  float pv = dot( dp, uToeV );
+  float pn = dot( dp, uToeN );
+  float rad2d = length( vec2( pu, pv ) );
+  float ang = atan( pv, pu + 1e-6 );
+  float aa = max( 0.0016, fwidth( pn ) * 1.15 );
+  float nearSeam = smoothstep( 0.024, 0.006, abs( pn ) ) * smoothstep( 0.02, 0.05, rad2d );
+  float stitchRipple = ( sin( ang * 114.0 ) * 0.00040 + sin( ang * 228.0 + 0.7 ) * 0.00013 ) * nearSeam;
+  float dWoven = pn + stitchRipple;
+  float radialGuard = smoothstep( uToeMaxR, uToeMaxR - 0.035, distR );
+  float mask = smoothstep( -aa, aa, dWoven ) * radialGuard;
+  float groove = exp( -( dWoven * dWoven ) / ( 0.0019 * 0.0019 ) ) * radialGuard;
+  return vec2( mask, groove );
+}
+
+vec2 mmzComputeSeam( vec3 p ) {
+  ${roleEvalBody}
+}`
           )
+          .replace('#include <map_fragment>', mapFragPatch)
           .replace(
             'vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;',
             `vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
 #ifdef USE_SOLE_RIZO
-  float soleW = clamp( vSoleWeight, 0.0, 1.0 );
-  vec3 rizoN = texture2D( uTerryNormalMap, vNormalMapUv * 0.62 ).xyz * 2.0 - 1.0;
+  float soleW = clamp( vSoleWeight, 0.0, 1.0 ) * ( 1.0 - mmzSeamMask );
+  vec3 rizoN = texture2D( uTerryNormalMap, ${rizoUvExpr} ).xyz * 2.0 - 1.0;
   rizoN.xy *= 2.35;
   mapN = normalize( mix( mapN, rizoN, soleW * 0.94 ) );
 #endif`
@@ -1332,37 +1775,19 @@ varying float vSoleWeight;`
             '#include <roughnessmap_fragment>',
             `#include <roughnessmap_fragment>
 #if defined( USE_SOLE_RIZO ) && defined( USE_ROUGHNESSMAP )
-  float soleRough = texture2D( uTerryRoughnessMap, vRoughnessMapUv * 0.62 ).g;
-  roughnessFactor = mix( roughnessFactor, max( roughnessFactor, soleRough * 0.99 ), clamp( vSoleWeight, 0.0, 1.0 ) * 0.92 );
+  float soleRough = texture2D( uTerryRoughnessMap, ${rizoRoughUvExpr} ).g;
+  roughnessFactor = mix( roughnessFactor, max( roughnessFactor, soleRough * 0.99 ), clamp( vSoleWeight, 0.0, 1.0 ) * ( 1.0 - mmzSeamMask ) * 0.92 );
 #endif`
           )
-          .replace(
-            '#include <map_fragment>',
-            `#include <map_fragment>
-#if defined( USE_SOLE_RIZO ) && defined( USE_NORMALMAP_TANGENTSPACE )
-  float soleAo = texture2D( uTerryAoMap, vNormalMapUv * 0.62 ).r;
-  float soleMask = clamp( vSoleWeight, 0.0, 1.0 );
-  // Picos del rizo se mantienen blancos limpios (1.02) y surcos con sombra azulada limpia (~0.77)
-  vec3 rizoShade = mix( vec3(0.76, 0.79, 0.83), vec3(1.02, 1.02, 1.02), soleAo );
-  diffuseColor.rgb *= mix( vec3(1.0), rizoShade, soleMask );
-#endif`
-          );
+          .replace('#include <lights_physical_fragment>', sheenBlendPatch);
       };
-      footMat.customProgramCacheKey = () => 'mmz-foot-sole-rizo-v4';
-    }
+      mat.customProgramCacheKey = () =>
+        `mmz-sock-seam-${role}-${enableSoleRizo ? 'rizo' : 'base'}-v1`;
+    };
 
-    const toeMat = new THREE.MeshPhysicalMaterial({
-      color: initHtColor.clone(),
-      roughness: 0.97,
-      roughnessMap: roughMapToe,
-      metalness: 0,
-      envMapIntensity: 0.42,
-      sheen: initHtSheen.sheen,
-      sheenRoughness: initHtSheen.sheenRoughness,
-      sheenColor: initHtSheen.sheenColor.clone(),
-      normalMap: normalMapToe,
-      normalScale: new THREE.Vector2(1.55, 1.55),
-    });
+    applySeamAndRizoShader(footMat, 'foot');
+    applySeamAndRizoShader(heelMat, 'heel');
+    applySeamAndRizoShader(toeMat, 'toe');
 
     materialsRef.current = {
       cuff: cuffMat,
@@ -1381,6 +1806,27 @@ varying float vSoleWeight;`
 
         gltf.scene.position.set(-0.16, 0, 0.03);
 
+        const seamGeos: {
+          foot: THREE.BufferGeometry | null;
+          heel: THREE.BufferGeometry | null;
+          toe: THREE.BufferGeometry | null;
+        } = { foot: null, heel: null, toe: null };
+
+        const computeSoleWeightsAttr = (geo: THREE.BufferGeometry) => {
+          const pAttr = geo.attributes.position;
+          const nAttr = geo.attributes.normal;
+          if (!pAttr) return;
+          const weights = new Float32Array(pAttr.count);
+          for (let i = 0; i < pAttr.count; i++) {
+            const y = pAttr.getY(i);
+            const ny = nAttr ? nAttr.getY(i) : 0;
+            const nyTerm = smoothstep(0.18, -0.32, ny);
+            const yTerm = smoothstep(0.32, 0.14, y);
+            weights[i] = nyTerm * yTerm;
+          }
+          geo.setAttribute('aSoleWeight', new THREE.BufferAttribute(weights, 1));
+        };
+
         gltf.scene.traverse((child) => {
           if ((child as THREE.Mesh).isMesh) {
             const mesh = child as THREE.Mesh;
@@ -1391,7 +1837,6 @@ varying float vSoleWeight;`
                 : mesh.material?.name) || '';
 
             const posAttr = mesh.geometry.attributes.position;
-            const normAttr = mesh.geometry.attributes.normal;
             const uvAttr = mesh.geometry.attributes.uv;
 
             if (quality.enableRealShadow) {
@@ -1438,7 +1883,7 @@ varying float vSoleWeight;`
               }
               const spanU3d = Math.max(0.001, maxU3d - minU3d);
               const spanV3d = Math.max(0.001, maxV3d - minV3d);
-              const soleWeights = new Float32Array(posAttr.count);
+              seamUniforms.uFootUvBounds.value.set(minU3d, spanU3d, minV3d, spanV3d);
               for (let i = 0; i < uvAttr.count; i++) {
                 const x = posAttr.getX(i);
                 const y = posAttr.getY(i);
@@ -1448,15 +1893,14 @@ varying float vSoleWeight;`
                 const uNorm = Math.max(0.002, Math.min(0.998, (u3d - minU3d) / spanU3d));
                 const vNorm = Math.max(0.002, Math.min(0.998, (v3d - minV3d) / spanV3d));
                 uvAttr.setXY(i, uNorm, vNorm);
-
-                // Peso suave [0..1] para rizo acolchado en la planta y borde inferior del pie (sin alterar forma del modelo)
-                const ny = normAttr ? normAttr.getY(i) : 0;
-                const nyTerm = smoothstep(0.18, -0.32, ny);
-                const yTerm = smoothstep(0.32, 0.14, y);
-                soleWeights[i] = nyTerm * yTerm;
               }
               uvAttr.needsUpdate = true;
-              mesh.geometry.setAttribute('aSoleWeight', new THREE.BufferAttribute(soleWeights, 1));
+              computeSoleWeightsAttr(mesh.geometry);
+              seamGeos.foot = mesh.geometry;
+            } else if (name === 'heel' || name === 'toe') {
+              computeSoleWeightsAttr(mesh.geometry);
+              if (name === 'heel') seamGeos.heel = mesh.geometry;
+              if (name === 'toe') seamGeos.toe = mesh.geometry;
             }
 
             if (name === 'cuff') {
@@ -1472,6 +1916,48 @@ varying float vSoleWeight;`
             }
           }
         });
+
+        // Ajustar contornos suaves de unión tejida para talón y puntera (sin tocar ningún vértice)
+        if (seamGeos.foot && seamGeos.heel && seamGeos.toe) {
+          const footPos = seamGeos.foot.attributes.position;
+          const heelPos = seamGeos.heel.attributes.position;
+          const toePos = seamGeos.toe.attributes.position;
+          if (footPos && heelPos && toePos) {
+            const footKeys = new Set<string>();
+            for (let i = 0; i < footPos.count; i++) {
+              footKeys.add(
+                `${Math.round(footPos.getX(i) * 2000)}_${Math.round(footPos.getY(i) * 2000)}_${Math.round(footPos.getZ(i) * 2000)}`
+              );
+            }
+            const heelContour = fitSmoothSeamContour(heelPos, footKeys, 3);
+            const toeContour = fitSmoothSeamContour(toePos, footKeys, 0);
+            if (heelContour && toeContour) {
+              seamUniforms.uHeelCenter.value.copy(heelContour.center);
+              seamUniforms.uHeelN.value.copy(heelContour.n);
+              seamUniforms.uHeelU.value.copy(heelContour.u);
+              seamUniforms.uHeelV.value.copy(heelContour.v);
+              seamUniforms.uHeelH0.value.set(
+                heelContour.coeffs[0] ?? 0,
+                heelContour.coeffs[1] ?? 0,
+                heelContour.coeffs[2] ?? 0,
+                heelContour.coeffs[3] ?? 0
+              );
+              seamUniforms.uHeelH1.value.set(
+                heelContour.coeffs[4] ?? 0,
+                heelContour.coeffs[5] ?? 0,
+                heelContour.coeffs[6] ?? 0,
+                heelContour.maxR
+              );
+
+              seamUniforms.uToeCenter.value.copy(toeContour.center);
+              seamUniforms.uToeN.value.copy(toeContour.n);
+              seamUniforms.uToeU.value.copy(toeContour.u);
+              seamUniforms.uToeV.value.copy(toeContour.v);
+              seamUniforms.uToeMaxR.value = toeContour.maxR;
+              seamUniforms.uSeamEnabled.value = 1.0;
+            }
+          }
+        }
 
         scene.add(gltf.scene);
         gltf.scene.updateMatrixWorld(true);
