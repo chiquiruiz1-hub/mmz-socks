@@ -48,10 +48,6 @@ import {
   LogoBgType,
   LogoPosition
 } from '../../utils/pricing';
-import {
-  generateAndDownloadQuotePdf,
-  downscaleImageDataUrl
-} from '../../utils/pdfQuote';
 
 // Logo de ejemplo en 2 líneas gruesas y legibles
 const SAMPLE_CHURRERIA_LOGO = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 240" width="460" height="240"><text x="230" y="92" font-family="Arial Black, Impact, Arial, sans-serif" font-weight="900" font-size="68" fill="%23D32F2F" text-anchor="middle" textLength="436" lengthAdjust="spacingAndGlyphs">CHURRERÍA</text><text x="230" y="216" font-family="Arial Black, Impact, Arial, sans-serif" font-weight="900" font-size="134" fill="%23D32F2F" text-anchor="middle" letter-spacing="6">PEPE</text></svg>`;
@@ -610,6 +606,7 @@ export const ConfiguratorSection: React.FC<ConfiguratorSectionProps> = ({
     reader.onload = async (event) => {
       if (typeof event.target?.result === 'string') {
         const rawDataUrl = event.target.result;
+        const { downscaleImageDataUrl } = await import('../../utils/pdfQuote');
         const reduced = await downscaleImageDataUrl(rawDataUrl, 800, 800);
         const finalUrl = reduced ? reduced.dataUrl : rawDataUrl;
 
@@ -683,6 +680,7 @@ export const ConfiguratorSection: React.FC<ConfiguratorSectionProps> = ({
     try {
       const liveSnap = captureSnapshotRef.current?.() || snapshotUrl;
       if (liveSnap) setSnapshotUrl(liveSnap);
+      const { generateAndDownloadQuotePdf } = await import('../../utils/pdfQuote');
       await generateAndDownloadQuotePdf({
         config,
         pricing,

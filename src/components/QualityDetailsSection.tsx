@@ -112,6 +112,7 @@ export const QualityDetailsSection: React.FC = () => {
                   width="400"
                   height="500"
                   loading="lazy"
+                  decoding="async"
                   className="w-full h-auto object-cover aspect-[4/5]"
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-petrol-dark/80 via-transparent to-transparent" />

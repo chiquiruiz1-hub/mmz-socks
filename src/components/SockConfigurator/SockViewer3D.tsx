@@ -2186,19 +2186,27 @@ vec2 mmzComputeSeam( vec3 p ) {
     controls.addEventListener('change', requestRender);
     controls.addEventListener('start', requestRender);
 
+    let isInViewport = true;
+    const syncVisibility = () => {
+      const active = isInViewport && document.visibilityState !== 'hidden';
+      isVisibleRef.current = active;
+      if (active) {
+        requestRender();
+      } else if (rafActive) {
+        cancelAnimationFrame(animationFrameId);
+        rafActive = false;
+      }
+    };
+
     const visibilityObserver = new IntersectionObserver(
       ([entry]) => {
-        isVisibleRef.current = entry.isIntersecting;
-        if (entry.isIntersecting) {
-          requestRender();
-        } else if (rafActive) {
-          cancelAnimationFrame(animationFrameId);
-          rafActive = false;
-        }
+        isInViewport = entry.isIntersecting;
+        syncVisibility();
       },
       { rootMargin: '150px' }
     );
     visibilityObserver.observe(container);
+    document.addEventListener('visibilitychange', syncVisibility);
 
     requestRender();
 
@@ -2222,6 +2230,7 @@ vec2 mmzComputeSeam( vec3 p ) {
       container.removeEventListener('pointerdown', handleUserInteraction);
       controls.removeEventListener('change', requestRender);
       controls.removeEventListener('start', requestRender);
+      document.removeEventListener('visibilitychange', syncVisibility);
       visibilityObserver.disconnect();
       resizeObserver.disconnect();
       controls.dispose();

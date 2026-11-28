@@ -1,11 +1,34 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Play, MapPin, Sparkles } from 'lucide-react';
 
 export const VideoSection: React.FC = () => {
+  const sectionRef = useRef<HTMLElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const [started, setStarted] = useState(false);
+  const [nearView, setNearView] = useState(false);
+
+  useEffect(() => {
+    const el = sectionRef.current;
+    if (!el || nearView) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setNearView(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setNearView(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '300px 0px' }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [nearView]);
 
   const start = () => {
+    setNearView(true);
     setStarted(true);
     const v = videoRef.current;
     if (v) {
@@ -15,7 +38,7 @@ export const VideoSection: React.FC = () => {
   };
 
   return (
-    <section id="video" className="py-16 sm:py-24 bg-petrol-dark text-white relative overflow-hidden">
+    <section ref={sectionRef} id="video" className="py-16 sm:py-24 bg-petrol-dark text-white relative overflow-hidden">
       <div className="absolute -top-24 -left-24 w-96 h-96 rounded-full bg-turquoise/30 blur-3xl pointer-events-none" />
       <div className="absolute -bottom-24 -right-24 w-96 h-96 rounded-full bg-yarn-mustard/10 blur-3xl pointer-events-none" />
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 grid md:grid-cols-2 gap-10 items-center relative">
@@ -46,7 +69,9 @@ export const VideoSection: React.FC = () => {
             <video
               ref={videoRef}
               src="/anuncio-mmz.mp4"
-              poster="/images/anuncio-poster.webp"
+              poster={nearView ? '/images/anuncio-poster.webp' : undefined}
+              width={340}
+              height={604}
               preload="none"
               playsInline
               controls={started}

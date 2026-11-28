@@ -1,15 +1,31 @@
 import React, { useEffect, useRef } from 'react';
-import * as THREE from 'three';
 
-const VERT = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }`;
-const FRAG = `
-precision highp float;
+const VERT_GL1 = `
+attribute vec2 aPos;
 varying vec2 vUv;
-uniform vec2 uRes; uniform vec2 uMouse; uniform float uTime, uForce, uScroll, uCell;
+void main() {
+  vUv = aPos * 0.5 + 0.5;
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}
+`;
+
+const VERT_GL2 = `#version 300 es
+in vec2 aPos;
+out vec2 vUv;
+void main() {
+  vUv = aPos * 0.5 + 0.5;
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}
+`;
+
+const FRAG_COMMON = `
+uniform vec2 uRes;
+uniform vec2 uMouse;
+uniform float uTime, uForce, uScroll, uCell;
 float hash(float n){ return fract(sin(n*127.1)*43758.5453); }
 float seg(vec2 p, vec2 a, vec2 b){ vec2 pa=p-a, ba=b-a; float h=clamp(dot(pa,ba)/dot(ba,ba),0.,1.); return length(pa-ba*h); }
-void main(){
-  float asp = uRes.x/uRes.y;
+vec4 renderFabric(vec2 vUv){
+  float asp = uRes.x/max(1.0, uRes.y);
   vec2 st = vec2(vUv.x*asp, vUv.y);
   vec2 m = vec2(uMouse.x*asp, uMouse.y);
   vec2 d = st - m; float r = length(d);
@@ -39,52 +55,273 @@ void main(){
   vec3 col = base*lit*h + base*.06;
   col += vec3(1.,.9,.7)*pow(diff,18.)*h*.25*exp(-r*r*6.);
   col *= .55 + .45*smoothstep(1.2, .2, length(vUv-.5));
-  gl_FragColor = vec4(col, 1.);
-}`;
+  return vec4(col, 1.);
+}
+`;
 
+const FRAG_GL1 = `#extension GL_OES_standard_derivatives : enable
+precision highp float;
+varying vec2 vUv;
+${FRAG_COMMON}
+void main(){ gl_FragColor = renderFabric(vUv); }
+`;
+
+const FRAG_GL2 = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 outColor;
+${FRAG_COMMON}
+void main(){ outColor = renderFabric(vUv); }
+`;
+
+/**
+ * Fondo de tejido interactivo en WebGL nativo (sin cargar Three.js en la portada).
+ * Arranca tras el primer pintado para no bloquear el LCP y se pausa fuera de pantalla o en pestaña oculta.
+ */
 export const FabricBg: React.FC<{ className?: string }> = ({ className }) => {
   const cv = useRef<HTMLCanvasElement>(null);
+
   useEffect(() => {
-    const canvas = cv.current; if (!canvas) return;
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const mobile = window.innerWidth < 768;
-    const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'low-power' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobile ? 1 : 1.5));
-    const scene = new THREE.Scene();
-    const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    const U = { uRes: { value: new THREE.Vector2(1, 1) }, uMouse: { value: new THREE.Vector2(.7, .5) }, uTime: { value: 0 }, uForce: { value: 0.3 }, uScroll: { value: 0 }, uCell: { value: mobile ? 20 : 26 } };
-    scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, uniforms: U })));
+    const canvas = cv.current;
+    if (!canvas) return;
 
-    const resize = () => { const w = canvas.clientWidth, h = canvas.clientHeight; renderer.setSize(w, h, false); const pr = renderer.getPixelRatio(); U.uRes.value.set(w * pr, h * pr); U.uCell.value = (mobile ? 20 : 26) * pr; };
-    resize(); const ro = new ResizeObserver(resize); ro.observe(canvas);
+    let cancelled = false;
+    let cleanupWebGL: (() => void) | null = null;
+    let idleId: number | null = null;
+    let timerId: number | null = null;
 
-    const target = new THREE.Vector2(.7, .5), cur = new THREE.Vector2(.7, .5);
-    let lastInput = -10, force = 0.3, raf = 0, visible = true, last = performance.now(), t = 0;
-    const onMove = (e: PointerEvent) => {
-      const r = canvas.getBoundingClientRect();
-      if (e.clientY < r.top || e.clientY > r.bottom) return;
-      target.set((e.clientX - r.left) / r.width, 1 - (e.clientY - r.top) / r.height);
-      lastInput = t;
+    const startWebGL = () => {
+      if (cancelled || cleanupWebGL) return;
+      const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const mobile = window.innerWidth < 768;
+
+      const ctxOpts: WebGLContextAttributes = {
+        antialias: false,
+        alpha: false,
+        depth: false,
+        stencil: false,
+        powerPreference: 'low-power',
+      };
+      const gl2 = canvas.getContext('webgl2', ctxOpts);
+      const gl: WebGLRenderingContext | WebGL2RenderingContext | null =
+        gl2 || canvas.getContext('webgl', ctxOpts);
+      if (!gl) return;
+
+      const isWebGL2 = Boolean(gl2);
+      if (!isWebGL2) {
+        const ext = gl.getExtension('OES_standard_derivatives');
+        if (!ext) return;
+      }
+
+      const vertSrc = isWebGL2 ? VERT_GL2 : VERT_GL1;
+      const fragSrc = isWebGL2 ? FRAG_GL2 : FRAG_GL1;
+
+      const compile = (type: number, src: string) => {
+        const sh = gl.createShader(type);
+        if (!sh) return null;
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+          gl.deleteShader(sh);
+          return null;
+        }
+        return sh;
+      };
+
+      const vs = compile(gl.VERTEX_SHADER, vertSrc);
+      const fs = compile(gl.FRAGMENT_SHADER, fragSrc);
+      if (!vs || !fs) {
+        if (vs) gl.deleteShader(vs);
+        if (fs) gl.deleteShader(fs);
+        return;
+      }
+
+      const program = gl.createProgram();
+      if (!program) {
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+        return;
+      }
+      gl.attachShader(program, vs);
+      gl.attachShader(program, fs);
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        gl.deleteProgram(program);
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+        return;
+      }
+      gl.useProgram(program);
+
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(
+        gl.ARRAY_BUFFER,
+        new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
+        gl.STATIC_DRAW
+      );
+      const aPos = gl.getAttribLocation(program, 'aPos');
+      gl.enableVertexAttribArray(aPos);
+      gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+      const uRes = gl.getUniformLocation(program, 'uRes');
+      const uMouse = gl.getUniformLocation(program, 'uMouse');
+      const uTime = gl.getUniformLocation(program, 'uTime');
+      const uForce = gl.getUniformLocation(program, 'uForce');
+      const uScroll = gl.getUniformLocation(program, 'uScroll');
+      const uCell = gl.getUniformLocation(program, 'uCell');
+
+      let cellSize = mobile ? 20 : 26;
+      const resize = () => {
+        const pr = Math.min(window.devicePixelRatio || 1, mobile ? 1 : 1.5);
+        const w = Math.max(1, Math.round(canvas.clientWidth * pr));
+        const h = Math.max(1, Math.round(canvas.clientHeight * pr));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        gl.viewport(0, 0, w, h);
+        cellSize = (mobile ? 20 : 26) * pr;
+        gl.uniform2f(uRes, w, h);
+        gl.uniform1f(uCell, cellSize);
+      };
+      resize();
+      const ro = new ResizeObserver(resize);
+      ro.observe(canvas);
+
+      let targetX = 0.7, targetY = 0.5;
+      let curX = 0.7, curY = 0.5;
+      let lastInput = -10, force = 0.3, raf = 0;
+      let visible = true, tabVisible = document.visibilityState !== 'hidden';
+      let last = performance.now(), t = 0;
+
+      const onMove = (e: PointerEvent) => {
+        const r = canvas.getBoundingClientRect();
+        if (e.clientY < r.top || e.clientY > r.bottom || r.width <= 0 || r.height <= 0) return;
+        targetX = (e.clientX - r.left) / r.width;
+        targetY = 1 - (e.clientY - r.top) / r.height;
+        lastInput = t;
+      };
+      window.addEventListener('pointermove', onMove, { passive: true });
+      window.addEventListener('pointerdown', onMove, { passive: true });
+
+      const frame = (now: number) => {
+        raf = 0;
+        const dt = Math.min(0.05, (now - last) / 1000);
+        last = now;
+        t += dt;
+        if (t - lastInput > 2.5) {
+          targetX = 0.62 + Math.sin(t * 0.5) * 0.3;
+          targetY = 0.5 + Math.cos(t * 0.37) * 0.25;
+        }
+        const px = curX, py = curY;
+        const k = Math.min(1, dt * 7);
+        curX += (targetX - curX) * k;
+        curY += (targetY - curY) * k;
+        const speed = Math.hypot(curX - px, curY - py) / Math.max(dt, 0.001);
+        force += (Math.min(1.3, 0.35 + speed * 1.6) - force) * Math.min(1, dt * 5);
+
+        gl.uniform2f(uMouse, curX, curY);
+        gl.uniform1f(uForce, force);
+        gl.uniform1f(uTime, t);
+        gl.uniform1f(uScroll, Math.min(1.5, window.scrollY / 800));
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+        if (visible && tabVisible && !reduce) {
+          raf = requestAnimationFrame(frame);
+        }
+      };
+
+      const resumeIfActive = () => {
+        if (visible && tabVisible && !raf) {
+          last = performance.now();
+          raf = requestAnimationFrame(frame);
+        } else if ((!visible || !tabVisible) && raf) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+        }
+      };
+
+      const io = new IntersectionObserver(([en]) => {
+        visible = en.isIntersecting;
+        resumeIfActive();
+      });
+      io.observe(canvas);
+
+      const onVisibility = () => {
+        tabVisible = document.visibilityState !== 'hidden';
+        resumeIfActive();
+      };
+      document.addEventListener('visibilitychange', onVisibility);
+
+      raf = requestAnimationFrame(frame);
+
+      cleanupWebGL = () => {
+        if (raf) cancelAnimationFrame(raf);
+        ro.disconnect();
+        io.disconnect();
+        document.removeEventListener('visibilitychange', onVisibility);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerdown', onMove);
+        gl.deleteBuffer(buf);
+        gl.deleteProgram(program);
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+      };
     };
-    window.addEventListener('pointermove', onMove, { passive: true });
-    window.addEventListener('pointerdown', onMove, { passive: true });
 
-    const frame = (now: number) => {
-      const dt = Math.min(.05, (now - last) / 1000); last = now; t += dt;
-      if (t - lastInput > 2.5) target.set(.62 + Math.sin(t * .5) * .3, .5 + Math.cos(t * .37) * .25); // sin tocar: se mueve sola
-      const px = cur.x, py = cur.y;
-      cur.lerp(target, Math.min(1, dt * 7));
-      const speed = Math.hypot(cur.x - px, cur.y - py) / Math.max(dt, .001);
-      force += ((Math.min(1.3, .35 + speed * 1.6)) - force) * Math.min(1, dt * 5);
-      U.uMouse.value.copy(cur); U.uForce.value = force; U.uTime.value = t;
-      U.uScroll.value = Math.min(1.5, window.scrollY / 800);
-      renderer.render(scene, cam);
-      if (visible && !reduce) raf = requestAnimationFrame(frame);
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
     };
-    const io = new IntersectionObserver(([en]) => { visible = en.isIntersecting; if (visible) { last = performance.now(); cancelAnimationFrame(raf); raf = requestAnimationFrame(frame); } });
-    io.observe(canvas);
-    raf = requestAnimationFrame(frame);
-    return () => { cancelAnimationFrame(raf); ro.disconnect(); io.disconnect(); window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerdown', onMove); renderer.dispose(); };
+
+    const onEarlyInteract = () => {
+      if (idleId !== null && win.cancelIdleCallback) {
+        win.cancelIdleCallback(idleId);
+        idleId = null;
+      }
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+      startWebGL();
+    };
+    window.addEventListener('pointerdown', onEarlyInteract, { once: true, passive: true });
+    window.addEventListener('pointermove', onEarlyInteract, { once: true, passive: true });
+
+    if (typeof win.requestIdleCallback === 'function') {
+      idleId = win.requestIdleCallback(
+        () => {
+          idleId = null;
+          startWebGL();
+        },
+        { timeout: 450 }
+      );
+    } else {
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        startWebGL();
+      }, 150);
+    }
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('pointerdown', onEarlyInteract);
+      window.removeEventListener('pointermove', onEarlyInteract);
+      if (idleId !== null && win.cancelIdleCallback) {
+        win.cancelIdleCallback(idleId);
+      }
+      if (timerId !== null) window.clearTimeout(timerId);
+      cleanupWebGL?.();
+    };
   }, []);
-  return <canvas ref={cv} className={className} aria-hidden="true" />;
+
+  return (
+    <canvas
+      ref={cv}
+      className={className}
+      style={{ background: 'radial-gradient(circle at 65% 45%, #194456 0%, #0d2633 55%, #081720 100%)' }}
+      aria-hidden="true"
+    />
+  );
 };

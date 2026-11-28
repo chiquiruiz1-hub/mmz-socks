@@ -29,12 +29,16 @@
     <!-- Favicon -->
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='20' fill='%231F4D63'/><path d='M35 25 L55 25 C60 25 65 29 65 34 L65 52 C65 62 58 72 45 74 L32 74 C26 74 22 70 22 64 L22 56 C22 46 30 38 40 38 L45 38' stroke='%232A9DB8' stroke-width='8' fill='none' stroke-linecap='round'/></svg>" />
 
-    <!-- Google Fonts: DM Sans & Playfair Display -->
-    <link rel="preload" as="image" href="/images/hero-fabrica.webp" type="image/webp" fetchpriority="high">
+    <!-- Fuentes sin bloqueo de renderizado: Clash Display, DM Sans y Playfair Display -->
+    <link rel="preconnect" href="https://api.fontshare.com" crossorigin>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://api.fontshare.com/v2/css?f[]=clash-display@600,700&display=swap" rel="stylesheet">
-    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Playfair+Display:ital,wght@1,500;1,600;1,700&display=swap" rel="stylesheet">
+    <link rel="preload" as="style" href="https://api.fontshare.com/v2/css?f[]=clash-display@600,700&display=swap" onload="this.onload=null;this.rel='stylesheet'">
+    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Playfair+Display:ital,wght@1,500;1,600;1,700&display=swap" onload="this.onload=null;this.rel='stylesheet'">
+    <noscript>
+      <link href="https://api.fontshare.com/v2/css?f[]=clash-display@600,700&display=swap" rel="stylesheet">
+      <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Playfair+Display:ital,wght@1,500;1,600;1,700&display=swap" rel="stylesheet">
+    </noscript>
 
     <!-- Structured Data (JSON-LD) -->
     <script type="application/ld+json">
@@ -89,7 +93,7 @@
           "mainEntity": [
             {
               "@type": "Question",
-              "name": "¿El precio mostrado en el configurador 3D es definitivo?",
+              "name": "¿El precio mostrado en el configurador 3D es orientativo o definitivo?",
               "acceptedAnswer": {
                 "@type": "Answer",
                 "text": "Es un precio orientativo de ejemplo basado en tramos de cantidad y materiales. Al solicitar el presupuesto, la fábrica en Pradoluengo revisa los detalles específicos del logotipo y los hilos para confirmar el importe final."
@@ -97,10 +101,10 @@
             },
             {
               "@type": "Question",
-              "name": "¿Por qué el talón y la puntera son siempre de color gris pizarra fijo?",
+              "name": "¿Puedo cambiar el color del talón y la puntera?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Se trata de un refuerzo técnico para ofrecer mayor resistencia al roce y al uso en las zonas de mayor impacto. Mantenerlos en un tono pizarra homogéneo permite garantizar la durabilidad y estabilidad de la prenda."
+                "text": "Sí, puedes elegir su color en el diseñador. Lo que no cambia es su forma, tamaño y posición, porque están ajustados a la máquina para asegurar un buen ajuste y resistencia."
               }
             },
             {
@@ -108,12 +112,12 @@
               "name": "¿En qué formato debo enviar el logotipo de mi empresa o club?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Aceptamos formatos vectoriales (.SVG, .AI, .PDF) y mapas de bits en buena resolución (.PNG, .JPG o .WebP). El equipo de fábrica adapta las líneas a la matriz de agujas para su correcto tejido."
+                "text": "Aceptamos formatos vectoriales (.SVG, .AI, .PDF) e imágenes en buena resolución (.PNG, .JPG o .WebP). El equipo de fábrica adapta tu diseño al punto del calcetín para que quede limpio al tejer."
               }
             },
             {
               "@type": "Question",
-              "name": "¿Cuántos colores puede tener el calcetín personalizado?",
+              "name": "¿Cuántos colores de hilo puede tener un calcetín personalizado?",
               "acceptedAnswer": {
                 "@type": "Answer",
                 "text": "Nuestros telares admiten varios colores de hilo simultáneos. El simulador incluye una base de color y prevé un suplemento técnico a partir del tercer color para ajustar la configuración de hilaturas."
@@ -129,7 +133,7 @@
             },
             {
               "@type": "Question",
-              "name": "¿Cuál es el pedido mínimo para fabricar calcetines a medida?",
+              "name": "¿Cuál es el pedido mínimo para fabricar calcetines personalizados?",
               "acceptedAnswer": {
                 "@type": "Answer",
                 "text": "El pedido mínimo en MMZ Socks es de 10 pares por diseño, lo que facilita a marcas, clubes, empresas y colectivos acceder a fabricación personalizada sin requerir grandes tiradas."

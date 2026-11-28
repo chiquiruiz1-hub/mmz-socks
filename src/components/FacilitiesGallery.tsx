@@ -71,6 +71,7 @@ export const FacilitiesGallery: React.FC = () => {
                   width="400"
                   height="300"
                   loading="lazy"
+                  decoding="async"
                   className="w-full h-full object-cover group-hover:scale-108 transition-transform duration-700"
                 />
               </div>

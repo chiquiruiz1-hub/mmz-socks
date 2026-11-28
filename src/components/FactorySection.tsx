@@ -106,6 +106,7 @@ export const FactorySection: React.FC = () => {
               width="600"
               height="450"
               loading="lazy"
+              decoding="async"
               className="w-full h-full object-cover"
             />
           </div>

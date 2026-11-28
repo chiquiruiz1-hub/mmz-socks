@@ -30,18 +30,18 @@ export const Hero: React.FC = () => (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-16 pb-16 sm:pt-24 sm:pb-24">
       <div className="grid lg:grid-cols-12 gap-10 items-center">
         <div className="lg:col-span-7 text-center lg:text-left">
-          <div className="mmz-rise inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white/10 border border-white/15" style={{ animationDelay: '.05s' }}>
+          <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white/10 border border-white/15">
             <MapPin className="w-4 h-4 text-yarn-mustard" aria-hidden="true" />
             <span className="text-sm text-white/85">Fábrica de calcetines en Pradoluengo</span>
           </div>
-          <h1 className="mmz-rise font-display font-bold tracking-tight leading-[1.02] mt-6 text-[2.6rem] sm:text-6xl lg:text-7xl" style={{ animationDelay: '.15s' }}>
+          <h1 className="font-display font-bold tracking-tight leading-[1.02] mt-6 text-[2.6rem] sm:text-6xl lg:text-7xl">
             Calcetines personalizados para tu marca,{' '}
             <span className="text-transparent bg-clip-text bg-gradient-to-r from-yarn-mustard via-yarn-coral to-yarn-mustard">club o evento</span>
           </h1>
-          <p className="mmz-rise mt-6 text-base sm:text-lg text-white/70 max-w-xl mx-auto lg:mx-0 leading-relaxed" style={{ animationDelay: '.3s' }}>
+          <p className="mt-6 text-base sm:text-lg text-white/70 max-w-xl mx-auto lg:mx-0 leading-relaxed">
             Esto es tela de verdad, tejida punto a punto. Pasa el ratón o el dedo por encima y mira cómo se estira y reacciona.
           </p>
-          <div className="mmz-rise flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-3 sm:gap-4 mt-8" style={{ animationDelay: '.45s' }}>
+          <div className="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-3 sm:gap-4 mt-8">
             <a href="#configurador" className="w-full sm:w-auto inline-flex items-center justify-center gap-2.5 px-7 py-4 text-base font-bold text-petrol-900 bg-yarn-mustard hover:bg-white rounded-2xl shadow-[0_0_40px_rgba(242,193,78,.35)] transition-all duration-300 hover:-translate-y-0.5">
               <span>Diseña tu calcetín</span><ArrowRight className="w-4 h-4" />
             </a>
@@ -49,7 +49,7 @@ export const Hero: React.FC = () => (
           </div>
         </div>
 
-        <div className="lg:col-span-5 flex justify-center mmz-rise" style={{ animationDelay: '.35s' }}>
+        <div className="lg:col-span-5 flex justify-center">
           <div className="relative w-56 h-56 sm:w-72 sm:h-72 animate-[spin_40s_linear_infinite] motion-reduce:animate-none drop-shadow-[0_30px_50px_rgba(0,0,0,.5)]">
             <Ovillo />
           </div>

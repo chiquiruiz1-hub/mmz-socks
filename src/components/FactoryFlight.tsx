@@ -79,30 +79,26 @@ export const FactoryFlight: React.FC = () => {
     const rim = new THREE.PointLight('#2A9DB8', 60, 30); rim.position.set(-4, 1, -70); scene.add(rim);
     const sockPivot = new THREE.Group(); sockPivot.position.set(0, 1.2, -78); scene.add(sockPivot);
     let disposed = false;
-    import('../assets/sockGlb').then(({ default: b64 }) => {
+    new GLTFLoader().load('/calcetin-mmz.glb', (gltf) => {
       if (disposed) return;
-      const bin = atob(b64), buf = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
-      new GLTFLoader().parse(buf.buffer, '', (gltf) => {
-        if (disposed) return;
-        const box = new THREE.Box3().setFromObject(gltf.scene), size = box.getSize(new THREE.Vector3()), ctr = box.getCenter(new THREE.Vector3());
-        const s = 8.5 / Math.max(size.x, size.y, size.z);
-        gltf.scene.scale.setScalar(s); gltf.scene.position.sub(ctr.multiplyScalar(s));
-        sockPivot.add(gltf.scene);
-      }, () => {});
-    });
+      const box = new THREE.Box3().setFromObject(gltf.scene), size = box.getSize(new THREE.Vector3()), ctr = box.getCenter(new THREE.Vector3());
+      const s = 8.5 / Math.max(size.x, size.y, size.z);
+      gltf.scene.scale.setScalar(s); gltf.scene.position.sub(ctr.multiplyScalar(s));
+      sockPivot.add(gltf.scene);
+    }, undefined, () => {});
 
     // --- Tamaño y bucle
     const resize = () => { const w = canvas.clientWidth, h = canvas.clientHeight; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); };
     resize();
     const ro = new ResizeObserver(resize); ro.observe(canvas);
 
-    let visible = true, raf = 0, shown = 0, target = 0, spin = 0, last = performance.now();
+    let visible = false, tabVisible = document.visibilityState !== 'hidden', raf = 0, shown = 0, target = 0, spin = 0, last = performance.now();
     const getP = () => {
       const r = section.getBoundingClientRect();
       return clamp(-r.top / Math.max(1, r.height - window.innerHeight));
     };
     const frame = (now: number) => {
+      raf = 0;
       const dt = Math.min(0.05, (now - last) / 1000); last = now;
       target = getP();
       shown = reduce ? 0.96 : shown + (target - shown) * Math.min(1, dt * 6);
@@ -125,15 +121,28 @@ export const FactoryFlight: React.FC = () => {
       set(t1.current, win(p, 0.0, 0.06, 0.2, 0.3), 30);
       set(t2.current, win(p, 0.3, 0.38, 0.52, 0.62), 30);
       set(t3.current, clamp((p - 0.8) / 0.12), 40);
-      if (visible && !reduce) raf = requestAnimationFrame(frame);
+      if (visible && tabVisible && !reduce) raf = requestAnimationFrame(frame);
     };
-    const io = new IntersectionObserver(([en]) => { visible = en.isIntersecting; if (visible) { last = performance.now(); cancelAnimationFrame(raf); raf = requestAnimationFrame(frame); } }, { rootMargin: '200px' });
+    const syncLoop = () => {
+      if (visible && tabVisible) {
+        if (!raf) {
+          last = performance.now();
+          raf = requestAnimationFrame(frame);
+        }
+      } else if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+    };
+    const io = new IntersectionObserver(([en]) => { visible = en.isIntersecting; syncLoop(); }, { rootMargin: '120px' });
     io.observe(section);
-    raf = requestAnimationFrame(frame);
-    if (reduce) setTimeout(() => requestAnimationFrame(frame), 800);
+    const onVis = () => { tabVisible = document.visibilityState !== 'hidden'; syncLoop(); };
+    document.addEventListener('visibilitychange', onVis);
+    if (reduce) setTimeout(() => { if (!disposed && visible && tabVisible) raf = requestAnimationFrame(frame); }, 800);
 
     return () => {
-      disposed = true; cancelAnimationFrame(raf); ro.disconnect(); io.disconnect();
+      disposed = true; if (raf) cancelAnimationFrame(raf); ro.disconnect(); io.disconnect();
+      document.removeEventListener('visibilitychange', onVis);
       scene.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose?.(); const mat = m.material as THREE.Material | THREE.Material[] | undefined; (Array.isArray(mat) ? mat : mat ? [mat] : []).forEach((x) => x.dispose()); });
       renderer.dispose();
     };

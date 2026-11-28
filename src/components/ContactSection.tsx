@@ -145,6 +145,10 @@ export const ContactSection: React.FC<ContactSectionProps> = ({
                     <img
                       src={snapshotUrl}
                       alt="Tu calcetín diseñado"
+                      width={80}
+                      height={80}
+                      loading="lazy"
+                      decoding="async"
                       data-testid="summary-sock-thumb"
                       className="w-20 h-20 rounded-xl object-cover bg-[#0A1A23] border border-slate-300 flex-shrink-0"
                     />
@@ -172,6 +176,10 @@ export const ContactSection: React.FC<ContactSectionProps> = ({
                         <img
                           src={selectedConfig.logo.url}
                           alt="Logo adjunto"
+                          width={40}
+                          height={40}
+                          loading="lazy"
+                          decoding="async"
                           data-testid="summary-logo-thumb"
                           className="w-10 h-10 rounded-lg object-contain bg-white border border-slate-200 p-1 flex-shrink-0"
                         />

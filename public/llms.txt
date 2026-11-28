@@ -14,6 +14,6 @@
 ## Configurador 3D interactivo
 La plataforma web cuenta con un visualizador 3D interactivo donde los usuarios pueden:
 - Personalizar el color del puño, caña y pie.
-- Mantener refuerzo técnico en talón y puntera (color pizarra fijo).
+- Elegir el color del talón y la puntera (sin cambiar su forma, tamaño ni posición, ajustados a la máquina para asegurar un buen ajuste y resistencia).
 - Probar logotipos propios en formato PNG, JPG, SVG o WebP.
 - Calcular presupuestos orientativos según volumen (desde 10 pares), material seleccionado y caras impresas.
