@@ -1405,8 +1405,8 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     normalMapLegRef.current = normalMapLeg;
     roughMapLegRef.current = roughMapLeg;
 
-    const normalMapFoot = cloneRepeatTex(jerseyPbr.normalMap, 14, 14);
-    const roughMapFoot = cloneRepeatTex(jerseyPbr.roughnessMap, 14, 14);
+    const normalMapFoot = cloneRepeatTex(jerseyPbr.normalMap, 14, 19);
+    const roughMapFoot = cloneRepeatTex(jerseyPbr.roughnessMap, 14, 19);
 
     // Escala proporcionada a los UV reales de talón (1.36 x 0.30) y puntera (1.17 x 0.50) para puntadas visibles a escala real
     const normalMapHeel = cloneRepeatTex(jerseyPbr.normalMap, 10, 18);
@@ -1647,7 +1647,7 @@ vec2 mmzFootUv = mmzComputeFootUv( vSockLocalPos );
 vec3 mmzFootCol = texture2D( uFootMap, mmzFootUv ).rgb;
 #if defined( USE_SOLE_RIZO ) && defined( USE_NORMALMAP_TANGENTSPACE )
   float mmzSoleMask = clamp( vSoleWeight, 0.0, 1.0 ) * ( 1.0 - mmzSeamMask );
-  float mmzSoleAo = texture2D( uTerryAoMap, mmzFootUv * 14.0 * 0.62 ).r;
+  float mmzSoleAo = texture2D( uTerryAoMap, mmzFootUv * vec2(14.0, 19.0) * 0.62 ).r;
   vec3 mmzRizoShade = mix( vec3(0.76, 0.79, 0.83), vec3(1.02, 1.02, 1.02), mmzSoleAo );
   mmzFootCol *= mix( vec3(1.0), mmzRizoShade, mmzSoleMask );
 #endif
@@ -1656,9 +1656,13 @@ float mmzGrooveAmp = mix( 0.018, 0.065, clamp( mmzColorDiff * 1.35, 0.0, 1.0 ) )
 diffuseColor.rgb = mix( mmzFootCol, mmzHtCol, mmzSeamMask ) * ( 1.0 - mmzGrooveAmp * mmzSeamGroove );`;
 
         const rizoUvExpr =
-          role === 'foot' ? 'vNormalMapUv * 0.62' : 'mmzComputeFootUv( vSockLocalPos ) * 14.0 * 0.62';
+          role === 'foot'
+            ? 'vNormalMapUv * 0.62'
+            : 'mmzComputeFootUv( vSockLocalPos ) * vec2(14.0, 19.0) * 0.62';
         const rizoRoughUvExpr =
-          role === 'foot' ? 'vRoughnessMapUv * 0.62' : 'mmzComputeFootUv( vSockLocalPos ) * 14.0 * 0.62';
+          role === 'foot'
+            ? 'vRoughnessMapUv * 0.62'
+            : 'mmzComputeFootUv( vSockLocalPos ) * vec2(14.0, 19.0) * 0.62';
         const sheenBlendPatch =
           role === 'foot'
             ? `#include <lights_physical_fragment>
@@ -1866,35 +1870,6 @@ vec2 mmzComputeSeam( vec3 p ) {
               }
               uvAttr.needsUpdate = true;
             } else if (posAttr && uvAttr && name === 'foot') {
-              let minU3d = Infinity;
-              let maxU3d = -Infinity;
-              let minV3d = Infinity;
-              let maxV3d = -Infinity;
-              for (let i = 0; i < posAttr.count; i++) {
-                const x = posAttr.getX(i);
-                const y = posAttr.getY(i);
-                const z = posAttr.getZ(i);
-                const u3d = 0.48 * x - 0.74 * y - 0.47 * z;
-                const v3d = -0.68 * x - 0.66 * y + 0.32 * z;
-                if (u3d < minU3d) minU3d = u3d;
-                if (u3d > maxU3d) maxU3d = u3d;
-                if (v3d < minV3d) minV3d = v3d;
-                if (v3d > maxV3d) maxV3d = v3d;
-              }
-              const spanU3d = Math.max(0.001, maxU3d - minU3d);
-              const spanV3d = Math.max(0.001, maxV3d - minV3d);
-              seamUniforms.uFootUvBounds.value.set(minU3d, spanU3d, minV3d, spanV3d);
-              for (let i = 0; i < uvAttr.count; i++) {
-                const x = posAttr.getX(i);
-                const y = posAttr.getY(i);
-                const z = posAttr.getZ(i);
-                const u3d = 0.48 * x - 0.74 * y - 0.47 * z;
-                const v3d = -0.68 * x - 0.66 * y + 0.32 * z;
-                const uNorm = Math.max(0.002, Math.min(0.998, (u3d - minU3d) / spanU3d));
-                const vNorm = Math.max(0.002, Math.min(0.998, (v3d - minV3d) / spanV3d));
-                uvAttr.setXY(i, uNorm, vNorm);
-              }
-              uvAttr.needsUpdate = true;
               computeSoleWeightsAttr(mesh.geometry);
               seamGeos.foot = mesh.geometry;
             } else if (name === 'heel' || name === 'toe') {
@@ -1917,11 +1892,50 @@ vec2 mmzComputeSeam( vec3 p ) {
           }
         });
 
-        // Ajustar contornos suaves de unión tejida para talón y puntera (sin tocar ningún vértice)
+        // Proyección UV unificada del pie (cubre pie + zona adelantada tras acortar la puntera ~1/3)
+        // y contornos suaves de unión tejida para talón (intacto) y puntera (solo zona de los dedos)
         if (seamGeos.foot && seamGeos.heel && seamGeos.toe) {
           const footPos = seamGeos.foot.attributes.position;
+          const footUv = seamGeos.foot.attributes.uv;
           const heelPos = seamGeos.heel.attributes.position;
           const toePos = seamGeos.toe.attributes.position;
+
+          if (footPos && footUv && toePos) {
+            let minU3d = Infinity;
+            let maxU3d = -Infinity;
+            let minV3d = Infinity;
+            let maxV3d = -Infinity;
+            const expandBounds = (pAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute) => {
+              for (let i = 0; i < pAttr.count; i++) {
+                const x = pAttr.getX(i);
+                const y = pAttr.getY(i);
+                const z = pAttr.getZ(i);
+                const u3d = 0.48 * x - 0.74 * y - 0.47 * z;
+                const v3d = -0.68 * x - 0.66 * y + 0.32 * z;
+                if (u3d < minU3d) minU3d = u3d;
+                if (u3d > maxU3d) maxU3d = u3d;
+                if (v3d < minV3d) minV3d = v3d;
+                if (v3d > maxV3d) maxV3d = v3d;
+              }
+            };
+            expandBounds(footPos);
+            expandBounds(toePos);
+            const spanU3d = Math.max(0.001, maxU3d - minU3d);
+            const spanV3d = Math.max(0.001, maxV3d - minV3d);
+            seamUniforms.uFootUvBounds.value.set(minU3d, spanU3d, minV3d, spanV3d);
+            for (let i = 0; i < footUv.count; i++) {
+              const x = footPos.getX(i);
+              const y = footPos.getY(i);
+              const z = footPos.getZ(i);
+              const u3d = 0.48 * x - 0.74 * y - 0.47 * z;
+              const v3d = -0.68 * x - 0.66 * y + 0.32 * z;
+              const uNorm = Math.max(0.002, Math.min(0.998, (u3d - minU3d) / spanU3d));
+              const vNorm = Math.max(0.002, Math.min(0.998, (v3d - minV3d) / spanV3d));
+              footUv.setXY(i, uNorm, vNorm);
+            }
+            footUv.needsUpdate = true;
+          }
+
           if (footPos && heelPos && toePos) {
             const footKeys = new Set<string>();
             for (let i = 0; i < footPos.count; i++) {
@@ -1949,11 +1963,69 @@ vec2 mmzComputeSeam( vec3 p ) {
                 heelContour.maxR
               );
 
-              seamUniforms.uToeCenter.value.copy(toeContour.center);
+              // Reducir la puntera ~1/3 (~34%) hacia delante para cubrir solo la zona de los dedos,
+              // manteniendo una unión limpia y recta alrededor del pie sin alterar la forma 3D del calcetín.
+              let maxToePn = 0;
+              for (let i = 0; i < toePos.count; i++) {
+                const pn =
+                  (toePos.getX(i) - toeContour.center.x) * toeContour.n.x +
+                  (toePos.getY(i) - toeContour.center.y) * toeContour.n.y +
+                  (toePos.getZ(i) - toeContour.center.z) * toeContour.n.z;
+                if (pn > maxToePn) maxToePn = pn;
+              }
+              const toeShift = maxToePn * 0.34;
+              let sx = 0;
+              let sy = 0;
+              let sz = 0;
+              let sCount = 0;
+              for (let i = 0; i < toePos.count; i++) {
+                const x = toePos.getX(i);
+                const y = toePos.getY(i);
+                const z = toePos.getZ(i);
+                const pn =
+                  (x - toeContour.center.x) * toeContour.n.x +
+                  (y - toeContour.center.y) * toeContour.n.y +
+                  (z - toeContour.center.z) * toeContour.n.z;
+                if (Math.abs(pn - toeShift) < 0.015) {
+                  sx += x;
+                  sy += y;
+                  sz += z;
+                  sCount++;
+                }
+              }
+              const shiftedCenter = toeContour.center
+                .clone()
+                .addScaledVector(toeContour.n, toeShift);
+              if (sCount >= 10) {
+                const sliceAvg = new THREE.Vector3(sx / sCount, sy / sCount, sz / sCount);
+                // Proyectar el centroide exactamente sobre el plano desplazado toeShift
+                const deltaN = sliceAvg.clone().sub(shiftedCenter).dot(toeContour.n);
+                shiftedCenter.copy(sliceAvg).addScaledVector(toeContour.n, -deltaN);
+              }
+              let shiftedMaxR = 0;
+              for (let i = 0; i < toePos.count; i++) {
+                const x = toePos.getX(i);
+                const y = toePos.getY(i);
+                const z = toePos.getZ(i);
+                const pn =
+                  (x - shiftedCenter.x) * toeContour.n.x +
+                  (y - shiftedCenter.y) * toeContour.n.y +
+                  (z - shiftedCenter.z) * toeContour.n.z;
+                if (pn >= -0.025) {
+                  const r = Math.hypot(
+                    x - shiftedCenter.x,
+                    y - shiftedCenter.y,
+                    z - shiftedCenter.z
+                  );
+                  if (r > shiftedMaxR) shiftedMaxR = r;
+                }
+              }
+
+              seamUniforms.uToeCenter.value.copy(shiftedCenter);
               seamUniforms.uToeN.value.copy(toeContour.n);
               seamUniforms.uToeU.value.copy(toeContour.u);
               seamUniforms.uToeV.value.copy(toeContour.v);
-              seamUniforms.uToeMaxR.value = toeContour.maxR;
+              seamUniforms.uToeMaxR.value = shiftedMaxR + 0.055;
               seamUniforms.uSeamEnabled.value = 1.0;
             }
           }
