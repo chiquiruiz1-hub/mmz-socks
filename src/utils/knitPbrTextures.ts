@@ -266,10 +266,12 @@ export function createJerseyKnitPbrMaps(size = 512, anisotropy = 4): KnitPbrMapS
   for (let y = 0; y < size; y++) {
     const rowIdx = Math.floor(y / cellH);
     const v = (y % cellH) / cellH;
+    const nyNorm = y / size;
 
     for (let x = 0; x < size; x++) {
       const colIdx = Math.floor(x / cellW);
       const u = (x % cellW) / cellW;
+      const nxNorm = x / size;
 
       // Dos patas redondeadas de la puntada en V (\/)
       const left = distToSegment(u, v, 0.16, 0.03, 0.45, 0.97);
@@ -279,17 +281,22 @@ export function createJerseyKnitPbrMaps(size = 512, anisotropy = 4): KnitPbrMapS
       const best = left.dist < right.dist ? left : right;
       const isLeft = left.dist < right.dist;
 
-      // Micro-variación natural por puntada + relieve de columna vertical (wale) que sobrevive al mipmap
-      const yarnVar = (hash2D(colIdx, rowIdx, 41) - 0.5) * 0.09;
+      // Doble escala textil:
+      // 1) Puntada en V individual (nítida al acercarse)
+      // 2) Relieve de columna vertical (wale) + ligera ondulación de pasada (course) y slub de hilo
+      //    que sobreviven al mipmapping a distancia normal sin producir cuadros ni efecto muaré.
+      const yarnVar = (hash2D(colIdx, rowIdx, 41) - 0.5) * 0.11;
       const waleWave = 0.5 + 0.5 * Math.cos((u - 0.5) * Math.PI * 2);
+      const macroWale = 0.5 + 0.5 * Math.cos(nxNorm * Math.PI * 2 * 4); // 4 columnas suaves por tile
+      const macroCourse = 0.5 + 0.5 * Math.cos(nyNorm * Math.PI * 2 * 4);
       const slub = tileableValueNoise(
-        x * 0.06,
-        y * 0.14,
-        Math.max(4, Math.round(size * 0.06)),
-        Math.max(4, Math.round(size * 0.14)),
+        x * 0.05,
+        y * 0.11,
+        Math.max(4, Math.round(size * 0.05)),
+        Math.max(4, Math.round(size * 0.11)),
         131
       );
-      const fuzz = tileableValueNoise(x * 0.22, y * 0.22, Math.round(size * 0.22), Math.round(size * 0.22), 79);
+      const fuzz = tileableValueNoise(x * 0.20, y * 0.20, Math.round(size * 0.20), Math.round(size * 0.20), 79);
 
       let hVal: number;
       let rVal: number;
@@ -298,7 +305,7 @@ export function createJerseyKnitPbrMaps(size = 512, anisotropy = 4): KnitPbrMapS
       if (best.dist < tubeR) {
         const normR = best.dist / tubeR;
         const crown = Math.sqrt(Math.max(0, 1 - normR * normR));
-        const arch = 0.68 + 0.32 * Math.sin(best.t * Math.PI);
+        const arch = 0.65 + 0.35 * Math.sin(best.t * Math.PI);
 
         // Torsión helicoidal fina de la hebra de hilo
         const twistPhase = (isLeft ? u * 12 - v * 15 : -u * 12 - v * 15) * Math.PI;
@@ -308,24 +315,29 @@ export function createJerseyKnitPbrMaps(size = 512, anisotropy = 4): KnitPbrMapS
           0,
           Math.min(
             1,
-            0.28 +
-              0.56 * crown * arch +
-              0.10 * waleWave +
+            0.22 +
+              0.48 * crown * arch +
+              0.12 * waleWave +
+              0.10 * macroWale +
+              0.04 * macroCourse +
               twist +
               yarnVar +
-              (slub - 0.5) * 0.08 +
+              (slub - 0.5) * 0.10 +
               (fuzz - 0.5) * 0.06
           )
         );
-        // Corona ligeramente menos áspera (0.78) y bordes muy mates (0.98)
-        rVal = Math.max(0.75, Math.min(1.0, 0.96 - 0.16 * crown * arch + (fuzz - 0.5) * 0.07));
-        aoVal = Math.max(0.76, Math.min(1.0, 0.86 + 0.14 * crown * arch));
+        // Corona ligeramente menos áspera (0.76) y surcos muy mates (0.99)
+        rVal = Math.max(0.74, Math.min(1.0, 0.97 - 0.19 * crown * arch + (fuzz - 0.5) * 0.07));
+        aoVal = Math.max(0.74, Math.min(1.0, 0.85 + 0.15 * crown * arch));
       } else {
-        // Valle entre columnas de punto (oclusión suave, sin oscurecer el blanco)
+        // Valle entre columnas de punto (profundidad real sin ensuciar el blanco)
         const gap = Math.min(1, (best.dist - tubeR) / 0.20);
-        hVal = Math.max(0, 0.22 - 0.19 * gap + 0.04 * waleWave + (fuzz - 0.5) * 0.05);
-        rVal = 0.99;
-        aoVal = 0.74 - 0.10 * gap;
+        hVal = Math.max(
+          0,
+          0.16 - 0.15 * gap + 0.06 * macroWale + 0.03 * waleWave + (fuzz - 0.5) * 0.05
+        );
+        rVal = 1.0;
+        aoVal = 0.72 - 0.12 * gap;
       }
 
       const k = y * size + x;
@@ -335,7 +347,7 @@ export function createJerseyKnitPbrMaps(size = 512, anisotropy = 4): KnitPbrMapS
     }
   }
 
-  const normalMap = buildNormalTextureFromHeight(height, size, 4.2, anisotropy);
+  const normalMap = buildNormalTextureFromHeight(height, size, 4.9, anisotropy);
   const roughnessMap = buildScalarTexture(rough, size, anisotropy);
   const aoMap = buildScalarTexture(ao, size, anisotropy);
 
@@ -409,14 +421,16 @@ export function createCuffRibPbrMaps(size = 512, anisotropy = 4): KnitPbrMapSet 
 
 /**
  * Genera el set PBR de rizo / felpa acolchada para la planta del calcetín:
- * bucles irregulares más esponjosos y ligeramente más rugosos que el empeine.
+ * bucles esponjosos a escala perceptible incluso sobre algodón blanco,
+ * con relieve marcado y oclusión limpia entre rizos.
  */
 export function createTerryRizoPbrMaps(size = 256, anisotropy = 4): KnitPbrMapSet {
   const height = new Float32Array(size * size);
   const rough = new Float32Array(size * size);
   const ao = new Float32Array(size * size);
 
-  const loopCells = 12;
+  // 7x7 bucles esponjosos por tile para que el rizo sea claramente apreciable al girar el calcetín
+  const loopCells = 7;
   const cell = size / loopCells;
 
   for (let y = 0; y < size; y++) {
@@ -424,15 +438,14 @@ export function createTerryRizoPbrMaps(size = 256, anisotropy = 4): KnitPbrMapSe
     for (let x = 0; x < size; x++) {
       const gx = Math.floor(x / cell);
 
-      // Acumular distancia al centro de los bucles de rizo vecinos (Voronoi suave tileable)
       let minDist = 10;
       let secondDist = 10;
       for (let oy = -1; oy <= 1; oy++) {
         for (let ox = -1; ox <= 1; ox++) {
           const nx = ((gx + ox) % loopCells + loopCells) % loopCells;
           const ny = ((gy + oy) % loopCells + loopCells) % loopCells;
-          const jx = (hash2D(nx, ny, 311) - 0.5) * 0.42;
-          const jy = (hash2D(nx, ny, 577) - 0.5) * 0.42;
+          const jx = (hash2D(nx, ny, 311) - 0.5) * 0.46;
+          const jy = (hash2D(nx, ny, 577) - 0.5) * 0.46;
           const cx = (gx + ox + 0.5 + jx) * cell;
           const cy = (gy + oy + 0.5 + jy) * cell;
           const dx = (x - cx) / cell;
@@ -447,24 +460,25 @@ export function createTerryRizoPbrMaps(size = 256, anisotropy = 4): KnitPbrMapSe
         }
       }
 
-      // Perfil esponjoso de bucle de rizo (anillo redondeado mullido + fibras finas)
-      const puff = Math.max(0, 1 - minDist * 1.45);
-      const ridge = Math.min(1, (secondDist - minDist) * 2.2);
+      // Perfil esponjoso de bucle de rizo (corona mullida + hoyuelo interior + surco entre bucles)
+      const puff = Math.pow(Math.max(0, 1 - minDist * 1.32), 0.78);
+      const ringCrest = Math.exp(-Math.pow((minDist - 0.24) / 0.16, 2)) * 0.24;
+      const ridge = Math.min(1, (secondDist - minDist) * 2.4);
       const microFuzz = tileableValueNoise(
-        x * 0.3,
-        y * 0.3,
-        Math.round(size * 0.3),
-        Math.round(size * 0.3),
+        x * 0.24,
+        y * 0.24,
+        Math.max(4, Math.round(size * 0.24)),
+        Math.max(4, Math.round(size * 0.24)),
         823
       );
-      const baseKnit = 0.5 + 0.5 * Math.sin((x / cell) * Math.PI * 2) * Math.sin((y / cell) * Math.PI * 2);
 
       const hVal = Math.max(
         0,
-        Math.min(1, puff * 0.62 + ridge * 0.16 + baseKnit * 0.10 + microFuzz * 0.14)
+        Math.min(1, puff * 0.58 + ringCrest + ridge * 0.14 + microFuzz * 0.14)
       );
-      const rVal = Math.max(0.86, Math.min(1.0, 0.97 - 0.07 * puff + (microFuzz - 0.5) * 0.06));
-      const aoVal = Math.max(0.70, Math.min(1.0, 0.74 + 0.26 * puff));
+      const rVal = Math.max(0.84, Math.min(1.0, 0.98 - 0.09 * puff + (microFuzz - 0.5) * 0.06));
+      // Oclusión limpia en los huecos entre bucles (picos = 1.0 blanco limpio, valles = 0.62)
+      const aoVal = Math.max(0.60, Math.min(1.0, 0.62 + 0.38 * Math.min(1, puff * 0.88 + ringCrest * 1.1)));
 
       const k = y * size + x;
       height[k] = hVal;
@@ -473,7 +487,7 @@ export function createTerryRizoPbrMaps(size = 256, anisotropy = 4): KnitPbrMapSe
     }
   }
 
-  const normalMap = buildNormalTextureFromHeight(height, size, 4.2, anisotropy);
+  const normalMap = buildNormalTextureFromHeight(height, size, 5.4, anisotropy);
   const roughnessMap = buildScalarTexture(rough, size, anisotropy);
   const aoMap = buildScalarTexture(ao, size, anisotropy);
 

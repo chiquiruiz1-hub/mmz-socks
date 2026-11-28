@@ -171,13 +171,14 @@ export function renderGridToKnitCanvas(
     const luma = 0.299 * pr + 0.587 * pg + 0.114 * pb;
 
     // Mantener media de luminosidad muy fiel al hex original (evita que el blanco salga grisáceo)
-    const normGain = luma > 215 ? 1.0 / Math.max(0.90, meanMult) : 1.0 / Math.max(0.93, meanMult);
-    // Contraste del sombreado de punto: nítido en todos los tonos, más visible en oscuros
-    const contrast = luma > 215 ? 0.78 : luma < 55 ? 1.25 : 0.96;
+    const normGain = luma > 215 ? 1.0 / Math.max(0.91, meanMult) : 1.0 / Math.max(0.93, meanMult);
+    // Contraste del sombreado de punto: perceptible incluso en blanco puro (valles limpio-fríos, picos 255)
+    const contrast = luma > 215 ? 1.02 : luma < 55 ? 1.25 : 1.02;
     // Realce sutil de corona en oscuros para que el negro muestre punto real
-    const darkLift = luma < 45 ? 1.05 : luma < 90 ? 0.52 : luma > 215 ? 0.24 : 0.34;
+    const darkLift = luma < 45 ? 1.05 : luma < 90 ? 0.52 : luma > 215 ? 0.34 : 0.36;
 
-    const varFactors = [1.0, 0.985, 1.015];
+    // Variación orgánica limpia entre puntadas (sin alternancia regular que cree muaré)
+    const varFactors = [1.0, 0.978, 1.018];
     const vTiles: Uint32Array[] = [];
 
     for (let vi = 0; vi < varFactors.length; vi++) {
@@ -192,10 +193,13 @@ export function renderGridToKnitCanvas(
         // En negros muy puros elevar suavemente el relieve de la hebra sin perder negro
         const floorLift = luma < 32 ? Math.max(0, (multMask[k] - 0.78) * 32) : 0;
 
+        // En blanco puro, dar un matiz frío limpio (+2 azul) a las micro-sombras para que nunca se vea sucio/amarillento
+        const coolShadowB = luma > 215 && dev < 0 ? Math.min(4, -dev * 24) : 0;
+
         tile[k] = packRGBA(
           pr * m + sp + floorLift,
           pg * m + sp + floorLift,
-          pb * m + sp + floorLift
+          pb * m + sp + floorLift + coolShadowB
         );
       }
       vTiles.push(tile);
@@ -233,6 +237,32 @@ export function renderGridToKnitCanvas(
   }
 
   ctx.putImageData(imgData, 0, 0);
+
+  // Sutil sombreado de columnas de punto (wales) de baja frecuencia para que el tejido se note
+  // a distancia normal incluso sobre blanco puro, sin crear cuadros ni efecto muaré.
+  if (cellW <= 6) {
+    const bgEntry = grid.palette[0];
+    const bgR = overrideRgb ? overrideRgb[0] : bgEntry?.r ?? 255;
+    const bgG = overrideRgb ? overrideRgb[1] : bgEntry?.g ?? 255;
+    const bgB = overrideRgb ? overrideRgb[2] : bgEntry?.b ?? 255;
+    const bgLuma = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+
+    const waleCols = 42; // ~21 columnas suaves en la cara visible (~5 px/columna en pantalla: cero muaré)
+    const waleW = outW / waleCols;
+    const shadowA = bgLuma > 210 ? 0.042 : bgLuma < 55 ? 0.055 : 0.038;
+    const hiA = bgLuma > 210 ? 0.035 : bgLuma < 55 ? 0.055 : 0.032;
+
+    for (let i = 0; i < waleCols; i++) {
+      const x = i * waleW;
+      const grad = ctx.createLinearGradient(x, 0, x + waleW, 0);
+      grad.addColorStop(0.0, `rgba(18, 32, 48, ${shadowA})`);
+      grad.addColorStop(0.35, `rgba(255, 255, 255, ${hiA})`);
+      grad.addColorStop(0.65, `rgba(255, 255, 255, ${hiA * 0.6})`);
+      grad.addColorStop(1.0, `rgba(18, 32, 48, ${shadowA})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(x, 0, waleW + 0.5, outH);
+    }
+  }
 }
 
 /**
@@ -494,19 +524,18 @@ export function renderCuffRibbingOverlay(
     ctx.fillRect(0, y, width, Math.max(1.5, courseStep * 0.28));
   }
 
-  // Remate superior del elástico del puño
-  const topGrad = ctx.createLinearGradient(0, 0, 0, height * 0.09);
-  topGrad.addColorStop(0, `rgba(10, 18, 28, ${luma > 210 ? 0.11 : 0.18})`);
-  topGrad.addColorStop(0.55, `rgba(255, 255, 255, ${luma < 50 ? 0.06 : 0.04})`);
+  // Remate superior suave del elástico del puño (sin oscurecer el borde superior)
+  const topGrad = ctx.createLinearGradient(0, 0, 0, height * 0.06);
+  topGrad.addColorStop(0, `rgba(18, 30, 44, ${luma > 210 ? 0.05 : 0.09})`);
+  topGrad.addColorStop(0.55, `rgba(255, 255, 255, ${luma < 50 ? 0.05 : 0.03})`);
   topGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = topGrad;
-  ctx.fillRect(0, 0, width, height * 0.09);
+  ctx.fillRect(0, 0, width, height * 0.06);
 }
 
 /**
- * Superpone una textura sutil de punto tejido sobre el canvas del pie (empeine + planta),
- * manteniendo la misma luminosidad media que la caña para evitar cortes visibles
- * y dándole grano textil real tanto a colores lisos como a lunares/cuadros.
+ * Superpone una textura de punto jersey perceptible sobre el canvas del pie (empeine + planta),
+ * manteniendo el blanco limpio y la misma lectura textil que la caña sin cuadros ni muaré.
  */
 export function renderFootKnitOverlay(
   ctx: CanvasRenderingContext2D,
@@ -520,37 +549,48 @@ export function renderFootKnitOverlay(
   const b = parseInt(clean.substring(4, 6), 16) || 0;
   const luma = 0.299 * r + 0.587 * g + 0.114 * b;
 
-  // Crear pequeño tile 16x16 de punto jersey y aplicarlo con patrón suave
+  // Tile 24x24 de punto jersey orgánico con columnas suaves (sobrevive al mipmapping en blanco)
   const tile = document.createElement('canvas');
-  tile.width = 16;
-  tile.height = 16;
+  tile.width = 24;
+  tile.height = 24;
   const tctx = tile.getContext('2d');
   if (!tctx) return;
 
-  const darkA = luma > 210 ? 0.035 : luma < 50 ? 0.08 : 0.055;
-  const lightA = luma < 50 ? 0.085 : luma > 210 ? 0.03 : 0.045;
+  const darkA = luma > 210 ? 0.052 : luma < 50 ? 0.085 : 0.065;
+  const lightA = luma < 50 ? 0.095 : luma > 210 ? 0.04 : 0.05;
 
-  // Dos micro-puntadas en V por tile 16x16
+  // Sombreado vertical suave de columna de punto (wale)
+  for (let col = 0; col < 2; col++) {
+    const ox = col * 12;
+    const wg = tctx.createLinearGradient(ox, 0, ox + 12, 0);
+    wg.addColorStop(0.0, `rgba(18, 32, 48, ${darkA * 0.65})`);
+    wg.addColorStop(0.42, `rgba(255, 255, 255, ${lightA})`);
+    wg.addColorStop(1.0, `rgba(18, 32, 48, ${darkA * 0.65})`);
+    tctx.fillStyle = wg;
+    tctx.fillRect(ox, 0, 12, 24);
+  }
+
+  // Puntadas en V redondeadas sobre las columnas
   tctx.lineCap = 'round';
   for (let row = 0; row < 2; row++) {
     for (let col = 0; col < 2; col++) {
-      const ox = col * 8;
-      const oy = row * 8;
+      const ox = col * 12;
+      const oy = row * 12;
 
-      tctx.strokeStyle = `rgba(10, 18, 28, ${darkA})`;
-      tctx.lineWidth = 1.6;
+      tctx.strokeStyle = `rgba(18, 32, 48, ${darkA})`;
+      tctx.lineWidth = 2.0;
       tctx.beginPath();
-      tctx.moveTo(ox + 1.5, oy + 1.2);
-      tctx.lineTo(ox + 3.8, oy + 7.2);
-      tctx.moveTo(ox + 6.5, oy + 1.2);
-      tctx.lineTo(ox + 4.2, oy + 7.2);
+      tctx.moveTo(ox + 2.2, oy + 1.6);
+      tctx.lineTo(ox + 5.6, oy + 10.6);
+      tctx.moveTo(ox + 9.8, oy + 1.6);
+      tctx.lineTo(ox + 6.4, oy + 10.6);
       tctx.stroke();
 
       tctx.strokeStyle = `rgba(255, 255, 255, ${lightA})`;
-      tctx.lineWidth = 1.2;
+      tctx.lineWidth = 1.4;
       tctx.beginPath();
-      tctx.moveTo(ox + 1.8, oy + 0.8);
-      tctx.lineTo(ox + 3.6, oy + 6.4);
+      tctx.moveTo(ox + 2.6, oy + 1.2);
+      tctx.lineTo(ox + 5.4, oy + 9.6);
       tctx.stroke();
     }
   }

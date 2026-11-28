@@ -173,6 +173,125 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+/**
+ * Corrige la muesca/mordisco que trae la malla original del puño (calcetin-mmz.glb)
+ * en el borde superior (y > 0.935, visible sobre todo en vista Lado por el lado izquierdo).
+ * Mide el contorno radial sano en 360° justo debajo (y en [0.915, 0.942]) y reconstruye
+ * suavemente el borde elástico superior sin agujeros ni escalones, recalculando normales.
+ * Talón, puntera, pie y caña quedan 100 % intactos.
+ */
+function repairCuffTopRim(geometry: THREE.BufferGeometry): void {
+  const posAttr = geometry.attributes.position;
+  if (!posAttr) return;
+
+  // 1) Centro horizontal del puño en la banda sana [0.91, 0.94]
+  let cx = 0;
+  let cz = 0;
+  let cn = 0;
+  for (let i = 0; i < posAttr.count; i++) {
+    const y = posAttr.getY(i);
+    if (y >= 0.91 && y <= 0.94) {
+      cx += posAttr.getX(i);
+      cz += posAttr.getZ(i);
+      cn++;
+    }
+  }
+  if (cn < 10) return;
+  cx /= cn;
+  cz /= cn;
+
+  // 2) Perfil radial exterior de referencia en 36 sectores angulares (360°), suavizado circularmente
+  const bins = 36;
+  const refR = new Float32Array(bins);
+  for (let i = 0; i < posAttr.count; i++) {
+    const y = posAttr.getY(i);
+    if (y < 0.915 || y > 0.942) continue;
+    const dx = posAttr.getX(i) - cx;
+    const dz = posAttr.getZ(i) - cz;
+    const r = Math.hypot(dx, dz);
+    const b = ((Math.floor(((Math.atan2(dz, dx) + Math.PI) / (2 * Math.PI)) * bins) % bins) + bins) % bins;
+    if (r > refR[b]) refR[b] = r;
+  }
+  for (let pass = 0; pass < 3; pass++) {
+    const tmp = new Float32Array(bins);
+    for (let b = 0; b < bins; b++) {
+      tmp[b] = 0.25 * refR[(b - 1 + bins) % bins] + 0.5 * refR[b] + 0.25 * refR[(b + 1) % bins];
+    }
+    refR.set(tmp);
+  }
+
+  // 3) Perfil radial real por altura en la franja superior y > 0.935
+  const yStart = 0.935;
+  const yEnd = 1.001;
+  const slices = 13;
+  const sliceStep = (yEnd - yStart) / slices;
+  const sliceR: Float32Array[] = Array.from({ length: slices }, () => new Float32Array(bins));
+
+  for (let i = 0; i < posAttr.count; i++) {
+    const y = posAttr.getY(i);
+    if (y <= yStart) continue;
+    const s = Math.max(0, Math.min(slices - 1, Math.floor((y - yStart) / sliceStep)));
+    const dx = posAttr.getX(i) - cx;
+    const dz = posAttr.getZ(i) - cz;
+    const r = Math.hypot(dx, dz);
+    const b = ((Math.floor(((Math.atan2(dz, dx) + Math.PI) / (2 * Math.PI)) * bins) % bins) + bins) % bins;
+    if (r > sliceR[s][b]) sliceR[s][b] = r;
+  }
+
+  for (let s = 0; s < slices; s++) {
+    for (let b = 0; b < bins; b++) {
+      if (sliceR[s][b] === 0) {
+        sliceR[s][b] = s > 0 ? sliceR[s - 1][b] : refR[b];
+      }
+    }
+    // Suavizado angular ligero de la banda para evitar picos
+    const tmp = new Float32Array(bins);
+    for (let b = 0; b < bins; b++) {
+      tmp[b] = 0.2 * sliceR[s][(b - 1 + bins) % bins] + 0.6 * sliceR[s][b] + 0.2 * sliceR[s][(b + 1) % bins];
+    }
+    sliceR[s].set(tmp);
+  }
+
+  // 4) Reconstruir radialmente el contorno superior (360°) manteniendo cerrada y lisa la tapa superior
+  for (let i = 0; i < posAttr.count; i++) {
+    const y = posAttr.getY(i);
+    if (y <= yStart) continue;
+
+    const dx = posAttr.getX(i) - cx;
+    const dz = posAttr.getZ(i) - cz;
+    const r = Math.hypot(dx, dz);
+    if (r < 1e-4) continue;
+
+    const angF = ((Math.atan2(dz, dx) + Math.PI) / (2 * Math.PI)) * bins;
+    const b0 = ((Math.floor(angF) % bins) + bins) % bins;
+    const b1 = (b0 + 1) % bins;
+    const bf = angF - Math.floor(angF);
+
+    const rRef = refR[b0] * (1 - bf) + refR[b1] * bf;
+    const tY = Math.max(0, Math.min(1, (y - yStart) / (1.0 - yStart)));
+    const sf = tY * (slices - 1);
+    const s0 = Math.floor(sf);
+    const s1 = Math.min(slices - 1, s0 + 1);
+    const sFrac = sf - s0;
+
+    const rAct0 = sliceR[s0][b0] * (1 - bf) + sliceR[s0][b1] * bf;
+    const rAct1 = sliceR[s1][b0] * (1 - bf) + sliceR[s1][b1] * bf;
+    const rAct = Math.max(0.05, rAct0 * (1 - sFrac) + rAct1 * sFrac);
+
+    // Remate elástico natural con bisel suave de ~3 % en el borde superior
+    const bevel = 1.0 - 0.03 * smoothstep(0.75, 1.0, tY);
+    const rTarget = rRef * bevel;
+    const blend = smoothstep(0.0, 0.20, tY);
+    const scale = 1.0 + (rTarget / rAct - 1.0) * blend;
+
+    posAttr.setX(i, cx + dx * scale);
+    posAttr.setZ(i, cz + dz * scale);
+  }
+
+  posAttr.needsUpdate = true;
+  geometry.computeVertexNormals();
+}
+
 // ---------------------------------------------------------------------------
 // Lupa integrada DENTRO del visor 3D: lente circular que sigue al dedo o al
 // ratón sobre el calcetín, sin abrir ventana a pantalla completa ni recortar.
@@ -926,7 +1045,7 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     }
     // Khronos PBR Neutral: fidelidad exacta de color (blanco puro sin agrisar, colores vivos fieles y negro con detalle)
     renderer.toneMapping = THREE.NeutralToneMapping;
-    renderer.toneMappingExposure = 1.06;
+    renderer.toneMappingExposure = 1.02;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.setClearColor(0xcfdbe6, 1);
     renderer.domElement.style.width = '100%';
@@ -954,12 +1073,13 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     controls.minPolarAngle = Math.PI * (60 / 180);
     controls.maxPolarAngle = Math.PI * (100 / 180);
 
-    // 5. Iluminación de estudio de 3 puntos + rebote neutro (esculpe el punto y da volumen a blancos y negros)
-    const hemiLight = new THREE.HemisphereLight(0xfefeff, 0xd4dde6, 0.96);
+    // 5. Iluminación de estudio con luz principal algo más rasante (esculpe el punto incluso en blanco puro
+    //    sin sobreexponer ni aplastar los micro-relieves del tejido; mantiene negro con volumen y detalle)
+    const hemiLight = new THREE.HemisphereLight(0xfefeff, 0xcad5e0, 0.72);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfffdf8, 1.42);
-    keyLight.position.set(-2.1, 3.8, 2.7);
+    const keyLight = new THREE.DirectionalLight(0xfffdf9, 1.56);
+    keyLight.position.set(-2.7, 3.3, 2.3);
     if (quality.enableRealShadow) {
       keyLight.castShadow = true;
       keyLight.shadow.mapSize.width = 512;
@@ -975,12 +1095,12 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     }
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xf0f6fc, 0.72);
-    fillLight.position.set(2.5, 1.8, 2.2);
+    const fillLight = new THREE.DirectionalLight(0xeef4fb, 0.56);
+    fillLight.position.set(2.6, 1.7, 2.1);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0xffffff, 0.88);
-    rimLight.position.set(1.3, 2.6, -2.8);
+    const rimLight = new THREE.DirectionalLight(0xffffff, 0.92);
+    rimLight.position.set(1.4, 2.5, -2.8);
     scene.add(rimLight);
 
     // 6. Peana cilíndrica mate de estudio (con recepción de sombra suave en escritorio)
@@ -1107,12 +1227,12 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       roughness: 0.96,
       roughnessMap: roughMapCuffRib,
       metalness: 0,
-      envMapIntensity: 0.42,
+      envMapIntensity: 0.34,
       sheen: initCuffSheen.sheen,
       sheenRoughness: initCuffSheen.sheenRoughness,
       sheenColor: initCuffSheen.sheenColor,
       normalMap: normalMapCuffRib,
-      normalScale: new THREE.Vector2(1.45, 0.72),
+      normalScale: new THREE.Vector2(1.5, 0.75),
     });
 
     const initLegSheen = computeCottonSheenParams(config.legColor);
@@ -1122,12 +1242,12 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       roughness: 0.96,
       roughnessMap: roughMapLeg,
       metalness: 0,
-      envMapIntensity: 0.42,
+      envMapIntensity: 0.32,
       sheen: initLegSheen.sheen,
       sheenRoughness: initLegSheen.sheenRoughness,
       sheenColor: initLegSheen.sheenColor,
       normalMap: normalMapLeg,
-      normalScale: new THREE.Vector2(1.38, 1.38),
+      normalScale: new THREE.Vector2(1.65, 1.65),
     });
 
     const initHtHex = config.heelToeColor || DEFAULT_HEEL_TOE_COLOR;
@@ -1139,12 +1259,12 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       roughness: 0.97,
       roughnessMap: roughMapHeel,
       metalness: 0,
-      envMapIntensity: 0.48,
+      envMapIntensity: 0.42,
       sheen: initHtSheen.sheen,
       sheenRoughness: initHtSheen.sheenRoughness,
       sheenColor: initHtSheen.sheenColor.clone(),
       normalMap: normalMapHeel,
-      normalScale: new THREE.Vector2(1.45, 1.45),
+      normalScale: new THREE.Vector2(1.55, 1.55),
     });
 
     const initFootSheen = computeCottonSheenParams(config.footColor);
@@ -1154,20 +1274,27 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       roughness: 0.96,
       roughnessMap: roughMapFoot,
       metalness: 0,
-      envMapIntensity: 0.42,
+      envMapIntensity: 0.32,
       sheen: initFootSheen.sheen,
       sheenRoughness: initFootSheen.sheenRoughness,
       sheenColor: initFootSheen.sheenColor,
       normalMap: normalMapFoot,
-      normalScale: new THREE.Vector2(1.32, 1.32),
+      normalScale: new THREE.Vector2(1.55, 1.55),
     });
 
     // Mezcla suave de rizo (felpa mullida) exclusivamente en la planta del pie usando atributo aSoleWeight
-    if (quality.enableSoleRizoShader && terryRizoPbr.normalMap && terryRizoPbr.roughnessMap) {
+    // con normalMap + roughnessMap + aoMap propio para que se note claramente incluso sobre blanco puro al girar
+    if (
+      quality.enableSoleRizoShader &&
+      terryRizoPbr.normalMap &&
+      terryRizoPbr.roughnessMap &&
+      terryRizoPbr.aoMap
+    ) {
       footMat.defines = { ...(footMat.defines || {}), USE_SOLE_RIZO: '' };
       footMat.onBeforeCompile = (shader) => {
         shader.uniforms.uTerryNormalMap = { value: terryRizoPbr.normalMap };
         shader.uniforms.uTerryRoughnessMap = { value: terryRizoPbr.roughnessMap };
+        shader.uniforms.uTerryAoMap = { value: terryRizoPbr.aoMap };
 
         shader.vertexShader = shader.vertexShader
           .replace(
@@ -1188,6 +1315,7 @@ vSoleWeight = aSoleWeight;`
             `#include <common>
 uniform sampler2D uTerryNormalMap;
 uniform sampler2D uTerryRoughnessMap;
+uniform sampler2D uTerryAoMap;
 varying float vSoleWeight;`
           )
           .replace(
@@ -1195,29 +1323,32 @@ varying float vSoleWeight;`
             `vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
 #ifdef USE_SOLE_RIZO
   float soleW = clamp( vSoleWeight, 0.0, 1.0 );
-  vec3 rizoN = texture2D( uTerryNormalMap, vNormalMapUv * 0.75 ).xyz * 2.0 - 1.0;
-  rizoN.xy *= 1.85;
-  mapN = normalize( mix( mapN, rizoN, soleW * 0.92 ) );
+  vec3 rizoN = texture2D( uTerryNormalMap, vNormalMapUv * 0.62 ).xyz * 2.0 - 1.0;
+  rizoN.xy *= 2.35;
+  mapN = normalize( mix( mapN, rizoN, soleW * 0.94 ) );
 #endif`
           )
           .replace(
             '#include <roughnessmap_fragment>',
             `#include <roughnessmap_fragment>
 #if defined( USE_SOLE_RIZO ) && defined( USE_ROUGHNESSMAP )
-  float soleRough = texture2D( uTerryRoughnessMap, vRoughnessMapUv * 0.75 ).g;
-  roughnessFactor = mix( roughnessFactor, max( roughnessFactor, soleRough * 0.99 ), clamp( vSoleWeight, 0.0, 1.0 ) * 0.90 );
+  float soleRough = texture2D( uTerryRoughnessMap, vRoughnessMapUv * 0.62 ).g;
+  roughnessFactor = mix( roughnessFactor, max( roughnessFactor, soleRough * 0.99 ), clamp( vSoleWeight, 0.0, 1.0 ) * 0.92 );
 #endif`
           )
           .replace(
             '#include <map_fragment>',
             `#include <map_fragment>
 #if defined( USE_SOLE_RIZO ) && defined( USE_NORMALMAP_TANGENTSPACE )
-  float soleGrain = texture2D( uTerryNormalMap, vNormalMapUv * 0.75 ).b;
-  diffuseColor.rgb *= mix( 1.0, 0.93 + 0.09 * soleGrain, clamp( vSoleWeight, 0.0, 1.0 ) );
+  float soleAo = texture2D( uTerryAoMap, vNormalMapUv * 0.62 ).r;
+  float soleMask = clamp( vSoleWeight, 0.0, 1.0 );
+  // Picos del rizo se mantienen blancos limpios (1.02) y surcos con sombra azulada limpia (~0.77)
+  vec3 rizoShade = mix( vec3(0.76, 0.79, 0.83), vec3(1.02, 1.02, 1.02), soleAo );
+  diffuseColor.rgb *= mix( vec3(1.0), rizoShade, soleMask );
 #endif`
           );
       };
-      footMat.customProgramCacheKey = () => 'mmz-foot-sole-rizo-v2';
+      footMat.customProgramCacheKey = () => 'mmz-foot-sole-rizo-v4';
     }
 
     const toeMat = new THREE.MeshPhysicalMaterial({
@@ -1225,12 +1356,12 @@ varying float vSoleWeight;`
       roughness: 0.97,
       roughnessMap: roughMapToe,
       metalness: 0,
-      envMapIntensity: 0.48,
+      envMapIntensity: 0.42,
       sheen: initHtSheen.sheen,
       sheenRoughness: initHtSheen.sheenRoughness,
       sheenColor: initHtSheen.sheenColor.clone(),
       normalMap: normalMapToe,
-      normalScale: new THREE.Vector2(1.45, 1.45),
+      normalScale: new THREE.Vector2(1.55, 1.55),
     });
 
     materialsRef.current = {
@@ -1265,6 +1396,11 @@ varying float vSoleWeight;`
 
             if (quality.enableRealShadow) {
               mesh.castShadow = true;
+            }
+
+            // Corregir el pellizco/mordisco del borde superior del puño (lado -X de la malla original)
+            if (name === 'cuff') {
+              repairCuffTopRim(mesh.geometry);
             }
 
             if (posAttr && uvAttr && (name === 'cuff' || name === 'leg')) {
@@ -1313,10 +1449,10 @@ varying float vSoleWeight;`
                 const vNorm = Math.max(0.002, Math.min(0.998, (v3d - minV3d) / spanV3d));
                 uvAttr.setXY(i, uNorm, vNorm);
 
-                // Peso suave [0..1] para rizo acolchado en la planta (sin alterar forma ni posición del modelo)
+                // Peso suave [0..1] para rizo acolchado en la planta y borde inferior del pie (sin alterar forma del modelo)
                 const ny = normAttr ? normAttr.getY(i) : 0;
-                const nyTerm = smoothstep(-0.08, -0.45, ny);
-                const yTerm = smoothstep(0.32, 0.17, y);
+                const nyTerm = smoothstep(0.18, -0.32, ny);
+                const yTerm = smoothstep(0.32, 0.14, y);
                 soleWeights[i] = nyTerm * yTerm;
               }
               uvAttr.needsUpdate = true;
