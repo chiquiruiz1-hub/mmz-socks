@@ -10,9 +10,18 @@ import {
   renderGridToKnitCanvas,
   renderKnitMacroRegion,
   renderCuffRibbingOverlay,
-  createKnitStitchNormalTexture,
-  createCuffRibNormalTexture,
+  renderFootKnitOverlay,
 } from '../../utils/knitTextureRenderer';
+import {
+  computeCottonSheenParams,
+  createCuffRibPbrMaps,
+  createFootprintContactShadowTexture,
+  createJerseyKnitPbrMaps,
+  createStudioSoftboxEnvironment,
+  createTerryRizoPbrMaps,
+  getViewerQualityProfile,
+  ViewerQualityProfile,
+} from '../../utils/knitPbrTextures';
 
 interface SockViewer3DProps {
   config: ExtendedSockConfig;
@@ -69,7 +78,8 @@ function drawPixelatedCircle(
 }
 
 /**
- * Draw horizontal Jacquard stripes with soft anti-aliased edges (avoids zigzag moiré on high-DPI screens)
+ * Draw horizontal Jacquard stripes knitted into the cuff with stitch-interlocked soft edges
+ * (evita efecto pegatina y evita dientes de sierra / muaré en pantallas HiDPI).
  */
 function drawJacquardStripes(
   ctx: CanvasRenderingContext2D,
@@ -77,33 +87,42 @@ function drawJacquardStripes(
   thickness: 'thin' | 'medium' | 'thick',
   stripeColor: string,
   vStart = 0.10,
-  vEnd = 0.90
+  vEnd = 0.90,
+  canvasW = 1024,
+  canvasH = 1024,
+  needles = 168
 ) {
   const safeCount = Math.max(2, Math.min(6, count));
   const span = vEnd - vStart;
   const step = span / safeCount;
   const ratio = thickness === 'thin' ? 0.28 : thickness === 'medium' ? 0.46 : 0.64;
   const bandH = step * ratio;
+  const stitchW = canvasW / needles;
 
   for (let i = 0; i < safeCount; i++) {
     const centerV = vStart + step * (i + 0.5);
-    const yTop = Math.round((centerV - bandH / 2) * 1024);
-    const hPx = Math.max(8, Math.round(bandH * 1024));
+    const yTop = Math.round((centerV - bandH / 2) * canvasH);
+    const hPx = Math.max(6, Math.round(bandH * canvasH));
 
     ctx.fillStyle = stripeColor;
-    ctx.fillRect(0, yTop, 1024, hPx);
+    ctx.fillRect(0, yTop, canvasW, hPx);
 
-    // Borde suavizado de 2 px para que el mipmapping filtre sin dientes de sierra ni moaré
+    // Entrelazado suave por columna de aguja en borde superior/inferior (aspecto tejido, no pegatina)
     ctx.save();
-    ctx.globalAlpha = 0.42;
-    ctx.fillRect(0, yTop - 2, 1024, 2);
-    ctx.fillRect(0, yTop + hPx, 1024, 2);
+    ctx.globalAlpha = 0.46;
+    const interlockH = Math.max(1.5, canvasH / 420);
+    for (let col = 0; col < needles; col++) {
+      const sx = col * stitchW;
+      const offset = (col & 1) === 0 ? 0 : interlockH * 0.55;
+      ctx.fillRect(sx, yTop - interlockH + offset, stitchW * 0.72, interlockH);
+      ctx.fillRect(sx, yTop + hPx - offset, stitchW * 0.72, interlockH);
+    }
     ctx.restore();
   }
 }
 
 /**
- * Light studio gradient backdrop texture (contrast for white, black and colored socks, and preserved in PDF/PNG snapshots)
+ * Light studio gradient backdrop texture (contraste limpio para blanco, negro y colores vivos, preservado en capturas PDF/PNG)
  */
 function createStudioBackgroundTexture(): THREE.CanvasTexture | null {
   const canvas = document.createElement('canvas');
@@ -112,19 +131,19 @@ function createStudioBackgroundTexture(): THREE.CanvasTexture | null {
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
-  // Base vertical suave gris-azulado claro a gris medio
+  // Fondo neutro de estudio fotográfico: suficientemente suave para realzar el blanco puro y claro para perfilar el negro
   const vGrad = ctx.createLinearGradient(0, 0, 0, 512);
-  vGrad.addColorStop(0.0, '#D2DCE6');
-  vGrad.addColorStop(0.55, '#DCE5EE');
-  vGrad.addColorStop(1.0, '#B9C6D3');
+  vGrad.addColorStop(0.0, '#C7D3DF');
+  vGrad.addColorStop(0.52, '#D5DFE9');
+  vGrad.addColorStop(1.0, '#B2C0CE');
   ctx.fillStyle = vGrad;
   ctx.fillRect(0, 0, 512, 512);
 
-  // Halo sutil de foco de estudio detrás del calcetín
-  const rGrad = ctx.createRadialGradient(256, 224, 28, 256, 232, 260);
-  rGrad.addColorStop(0.0, 'rgba(244, 248, 252, 0.72)');
-  rGrad.addColorStop(0.6, 'rgba(232, 240, 247, 0.25)');
-  rGrad.addColorStop(1.0, 'rgba(185, 198, 211, 0.0)');
+  // Halo suave de foco de estudio detrás del calcetín
+  const rGrad = ctx.createRadialGradient(256, 224, 24, 256, 232, 265);
+  rGrad.addColorStop(0.0, 'rgba(241, 246, 251, 0.68)');
+  rGrad.addColorStop(0.58, 'rgba(226, 235, 244, 0.24)');
+  rGrad.addColorStop(1.0, 'rgba(178, 192, 206, 0.0)');
   ctx.fillStyle = rGrad;
   ctx.fillRect(0, 0, 512, 512);
 
@@ -135,27 +154,23 @@ function createStudioBackgroundTexture(): THREE.CanvasTexture | null {
 }
 
 /**
- * Soft radial contact shadow texture placed on top of the studio podium
+ * Ajusta el color visual de talón/puntera para que el negro absoluto (#040404)
+ * tenga un mínimo reflectante de algodón real (~#15181E) y muestre punto bajo luz de estudio,
+ * sin alterar nunca la configuración ni el archivo BMP.
  */
-function createContactShadowTexture(): THREE.CanvasTexture | null {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
+function getRealisticDisplayColor(hex: string): THREE.Color {
+  const col = new THREE.Color(hex || '#FFFFFF');
+  const luma = 0.2126 * col.r + 0.7152 * col.g + 0.0722 * col.b;
+  if (luma < 0.014) {
+    // Algodón negro real refleja ~3-4 % de luz (evita silueta negra plana sin relieve)
+    col.lerp(new THREE.Color(0x181c22), 0.72);
+  }
+  return col;
+}
 
-  ctx.clearRect(0, 0, 256, 256);
-  const grad = ctx.createRadialGradient(128, 128, 12, 128, 128, 122);
-  grad.addColorStop(0, 'rgba(15, 35, 50, 0.30)');
-  grad.addColorStop(0.5, 'rgba(15, 35, 50, 0.12)');
-  grad.addColorStop(1, 'rgba(15, 35, 50, 0.0)');
-
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 256, 256);
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.needsUpdate = true;
-  return texture;
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
 }
 
 // ---------------------------------------------------------------------------
@@ -231,19 +246,20 @@ const InlineKnitLupa: React.FC<InlineKnitLupaProps> = ({
     const focusCol = baseCol + (pos.x - anchor.x) * panCols;
     const focusRow = baseRow + (pos.y - anchor.y) * panRows;
 
-    // Para x2 y x4 (muchas puntadas visibles), recortamos desde la textura V-stitch cacheada (<1 ms, 0 bloqueos).
-    // Para x6 y x8 (pocas puntadas visibles), renderizamos macro vectorial con torsión de fibras (<10 ms).
-    if (zoom <= 4) {
+    // En x2 usamos la textura V-stitch cacheada en alta resolución (8 px/puntada) con downscale
+    // progresivo anti-muaré (<2 ms, sin cuadraditos ni rejilla).
+    // En x4, x6 y x8 renderizamos macro vectorial puro de lazadas en V con torsión de fibras.
+    if (zoom === 2) {
       if (knitCacheRef.current.grid !== grid || !knitCacheRef.current.canvas) {
         const cache = document.createElement('canvas');
-        renderGridToKnitCanvas(grid, cache, false);
+        renderGridToKnitCanvas(grid, cache, false, 8, config.legColor);
         knitCacheRef.current = { grid, canvas: cache };
       }
       const src = knitCacheRef.current.canvas;
       if (src) {
         const scaleX = src.width / grid.width;
         const scaleY = src.height / grid.height;
-        const visibleRows = visibleCols * 0.92;
+        const visibleRows = visibleCols * 0.88;
         const sw = visibleCols * scaleX;
         const sh = visibleRows * scaleY;
         const sxRaw = (focusCol - visibleCols / 2) * scaleX;
@@ -251,24 +267,72 @@ const InlineKnitLupa: React.FC<InlineKnitLupaProps> = ({
 
         // Wrap cilíndrico horizontal (la caña es un tubo continuo)
         const sx = ((sxRaw % src.width) + src.width) % src.width;
-        ctx.clearRect(0, 0, backing, backing);
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
 
-        if (sx + sw <= src.width) {
-          ctx.drawImage(src, sx, sy, sw, sh, 0, 0, backing, backing);
+        // Paso intermedio cuando reducimos más de 1.5x para eliminar cualquier efecto muaré
+        const drawRegion = (targetCtx: CanvasRenderingContext2D, destW: number, destH: number) => {
+          targetCtx.clearRect(0, 0, destW, destH);
+          targetCtx.imageSmoothingEnabled = true;
+          targetCtx.imageSmoothingQuality = 'high';
+          if (sx + sw <= src.width) {
+            targetCtx.drawImage(src, sx, sy, sw, sh, 0, 0, destW, destH);
+          } else {
+            const firstW = src.width - sx;
+            const secondW = sw - firstW;
+            const firstDestW = (firstW / sw) * destW;
+            targetCtx.drawImage(src, sx, sy, firstW, sh, 0, 0, firstDestW, destH);
+            targetCtx.drawImage(src, 0, sy, secondW, sh, firstDestW, 0, destW - firstDestW, destH);
+          }
+        };
+
+        if (sw > backing * 1.45) {
+          const midSize = Math.round(backing * 1.45);
+          const midCanvas = document.createElement('canvas');
+          midCanvas.width = midSize;
+          midCanvas.height = midSize;
+          const midCtx = midCanvas.getContext('2d');
+          if (midCtx) {
+            drawRegion(midCtx, midSize, midSize);
+            ctx.clearRect(0, 0, backing, backing);
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(midCanvas, 0, 0, midSize, midSize, 0, 0, backing, backing);
+          } else {
+            drawRegion(ctx, backing, backing);
+          }
         } else {
-          const firstW = src.width - sx;
-          const secondW = sw - firstW;
-          const firstDestW = (firstW / sw) * backing;
-          ctx.drawImage(src, sx, sy, firstW, sh, 0, 0, firstDestW, backing);
-          ctx.drawImage(src, 0, sy, secondW, sh, firstDestW, 0, backing - firstDestW, backing);
+          drawRegion(ctx, backing, backing);
         }
+
+        // Borde óptico sutil de lente de aumento
+        const rimGrad = ctx.createRadialGradient(
+          backing * 0.5,
+          backing * 0.5,
+          backing * 0.42,
+          backing * 0.5,
+          backing * 0.5,
+          backing * 0.5
+        );
+        rimGrad.addColorStop(0, 'rgba(0,0,0,0)');
+        rimGrad.addColorStop(1, 'rgba(15, 28, 42, 0.16)');
+        ctx.fillStyle = rimGrad;
+        ctx.fillRect(0, 0, backing, backing);
         return;
       }
     }
 
     renderKnitMacroRegion(grid, ctx, backing, backing, focusCol, focusRow, visibleCols, false);
+    const rimGrad = ctx.createRadialGradient(
+      backing * 0.5,
+      backing * 0.5,
+      backing * 0.43,
+      backing * 0.5,
+      backing * 0.5,
+      backing * 0.5
+    );
+    rimGrad.addColorStop(0, 'rgba(0,0,0,0)');
+    rimGrad.addColorStop(1, 'rgba(15, 28, 42, 0.14)');
+    ctx.fillStyle = rimGrad;
+    ctx.fillRect(0, 0, backing, backing);
   }, [grid, config.logo.rotation, side, zoom, pos, anchor, lensSize, isMobile]);
 
   // Throttle por requestAnimationFrame para 0 bloqueos al arrastrar la lupa
@@ -405,14 +469,18 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
   const sceneRef = useRef<THREE.Scene | null>(null);
 
   const materialsRef = useRef<{
-    cuff: THREE.MeshStandardMaterial;
-    leg: THREE.MeshStandardMaterial;
-    heel: THREE.MeshStandardMaterial;
-    foot: THREE.MeshStandardMaterial;
-    toe: THREE.MeshStandardMaterial;
+    cuff: THREE.MeshPhysicalMaterial;
+    leg: THREE.MeshPhysicalMaterial;
+    heel: THREE.MeshPhysicalMaterial;
+    foot: THREE.MeshPhysicalMaterial;
+    toe: THREE.MeshPhysicalMaterial;
   } | null>(null);
 
+  const qualityProfileRef = useRef<ViewerQualityProfile | null>(null);
   const normalMapLegRef = useRef<THREE.CanvasTexture | null>(null);
+  const roughMapLegRef = useRef<THREE.CanvasTexture | null>(null);
+  const cuffRibNormalRef = useRef<THREE.CanvasTexture | null>(null);
+  const cuffRibRoughRef = useRef<THREE.CanvasTexture | null>(null);
 
   const cuffCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const cuffTextureRef = useRef<THREE.CanvasTexture | null>(null);
@@ -524,11 +592,25 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     const footCtx = footCanvas.getContext('2d');
     if (!cuffCtx || !footCtx) return;
 
-    // 0. Actualizar color de TALÓN Y PUNTERA (solo color; geometría, medida y posición 100% fijas)
+    // 0. Actualizar color y sheen textil de todas las zonas (TALÓN Y PUNTERA solo color; geometría 100% fija)
     if (mats) {
       const htColor = cfg.heelToeColor || DEFAULT_HEEL_TOE_COLOR;
-      mats.heel.color.set(htColor);
-      mats.toe.color.set(htColor);
+      const htDisplay = getRealisticDisplayColor(htColor);
+      mats.heel.color.copy(htDisplay);
+      mats.toe.color.copy(htDisplay);
+
+      const applySheen = (mat: THREE.MeshPhysicalMaterial, hex: string) => {
+        const sp = computeCottonSheenParams(hex);
+        mat.sheen = sp.sheen;
+        mat.sheenRoughness = sp.sheenRoughness;
+        mat.sheenColor.copy(sp.sheenColor);
+      };
+
+      applySheen(mats.cuff, cfg.cuffColor);
+      applySheen(mats.leg, cfg.legColor);
+      applySheen(mats.foot, cfg.footColor);
+      applySheen(mats.heel, htColor);
+      applySheen(mats.toe, htColor);
     }
 
     const pattern = cfg.pattern || {
@@ -552,9 +634,13 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     };
 
     const needles = cfg.needleCount === 200 ? 200 : 168;
+    const cuffW = cuffCanvas.width;
+    const cuffH = cuffCanvas.height;
+    const footW = footCanvas.width;
+    const footH = footCanvas.height;
 
     // =========================================================================
-    // 1. CUFF CANVAS (Puño con acanalado canalé 2x2 visible)
+    // 1. CUFF CANVAS (Puño con acanalado canalé 2x2 real y rayas tejidas)
     // =========================================================================
     const hasCuffStripes =
       pattern.type === 'stripes' &&
@@ -567,20 +653,23 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
 
     if (sameCuffAndStripeColor) {
       cuffCtx.fillStyle = cfg.legColor;
-      cuffCtx.fillRect(0, 0, 1024, 1024);
+      cuffCtx.fillRect(0, 0, cuffW, cuffH);
       cuffCtx.fillStyle = cfg.cuffColor;
-      cuffCtx.fillRect(0, 0, 1024, Math.round(1024 * 0.16));
+      cuffCtx.fillRect(0, 0, cuffW, Math.round(cuffH * 0.16));
       drawJacquardStripes(
         cuffCtx,
         pattern.stripesCount,
         pattern.stripesThickness,
         pattern.color,
         0.22,
-        0.92
+        0.92,
+        cuffW,
+        cuffH,
+        needles
       );
     } else {
       cuffCtx.fillStyle = cfg.cuffColor;
-      cuffCtx.fillRect(0, 0, 1024, 1024);
+      cuffCtx.fillRect(0, 0, cuffW, cuffH);
       if (hasCuffStripes) {
         const effColor = resolvePatternColor(cfg.cuffColor, pattern.color);
         drawJacquardStripes(
@@ -589,13 +678,26 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
           pattern.stripesThickness,
           effColor,
           0.14,
-          0.88
+          0.88,
+          cuffW,
+          cuffH,
+          needles
         );
       }
     }
 
-    // Acanalado visible en el puño
-    renderCuffRibbingOverlay(cuffCtx, 1024, 1024, needles);
+    // Acanalado visible calibrado según luminosidad del puño
+    renderCuffRibbingOverlay(cuffCtx, cuffW, cuffH, needles, cfg.cuffColor);
+
+    const cuffRibRepeatX = needles / 32;
+    if (cuffRibNormalRef.current) {
+      cuffRibNormalRef.current.repeat.set(cuffRibRepeatX, 2.2);
+      cuffRibNormalRef.current.needsUpdate = true;
+    }
+    if (cuffRibRoughRef.current) {
+      cuffRibRoughRef.current.repeat.set(cuffRibRepeatX, 2.2);
+      cuffRibRoughRef.current.needsUpdate = true;
+    }
     cuffTex.needsUpdate = true;
 
     // =========================================================================
@@ -607,25 +709,35 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       onGridReadyRef.current(grid);
     }
 
-    // Pintar la cuadrícula como textura de punto tejido (compacta en móvil para menor carga GPU)
-    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
-    renderGridToKnitCanvas(grid, legCanvas, isMobile);
+    // Pintar la cuadrícula como textura de punto tejido (calidad adaptada al equipo y fondo exacto de algodón)
+    const cellPx =
+      qualityProfileRef.current?.legCellPx ??
+      (typeof window !== 'undefined' && window.innerWidth < 768 ? 4 : 6);
+    renderGridToKnitCanvas(grid, legCanvas, cellPx <= 4, cellPx, cfg.legColor);
 
-    // Alinear el normal map de puntadas en V exactamente con el número de agujas
+    // Alinear el normal map y roughness map de puntadas en V con el número de agujas (escala nítida sin aliasing)
+    const legNormRx = grid.width / 10;
+    const legNormRy = grid.height / 10;
     if (normalMapLegRef.current) {
-      normalMapLegRef.current.repeat.set(grid.width / 8, grid.height / 8);
+      normalMapLegRef.current.repeat.set(legNormRx, legNormRy);
       normalMapLegRef.current.needsUpdate = true;
+    }
+    if (roughMapLegRef.current) {
+      roughMapLegRef.current.repeat.set(legNormRx, legNormRy);
+      roughMapLegRef.current.needsUpdate = true;
     }
 
     legTex.needsUpdate = true;
 
     // =========================================================================
-    // 3. FOOT CANVAS (Base + Lunares/Cuadros opcionales + micro-punto)
+    // 3. FOOT CANVAS (Base + Lunares/Cuadros tejidos + trama de punto real)
     // =========================================================================
-    footCtx.fillStyle = cfg.footColor;
-    footCtx.fillRect(0, 0, 1024, 1024);
+    const footDisplayCol = getRealisticDisplayColor(cfg.footColor);
+    footCtx.fillStyle = `#${footDisplayCol.getHexString()}`;
+    footCtx.fillRect(0, 0, footW, footH);
 
     const footPatColor = resolvePatternColor(cfg.footColor, pattern.color);
+    const scaleFoot = footW / 1024;
 
     if (pattern.type === 'dots') {
       const cols =
@@ -633,20 +745,21 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       const rows =
         pattern.dotsDensity === 'few' ? 4 : pattern.dotsDensity === 'medium' ? 5 : 7;
       const radiusPx =
-        pattern.dotsSize === 'small' ? 16 : pattern.dotsSize === 'medium' ? 24 : 32;
+        (pattern.dotsSize === 'small' ? 16 : pattern.dotsSize === 'medium' ? 24 : 32) * scaleFoot;
+      const pxStep = Math.max(3, Math.round(6 * scaleFoot));
 
       for (let r = 0; r < rows; r++) {
         const v = 0.14 + ((r + 0.5) / rows) * 0.74;
         for (let c = 0; c < cols; c++) {
           const u = 0.08 + ((c + 0.3 + (r % 2) * 0.4) / cols) * 0.84;
-          drawPixelatedCircle(footCtx, u * 1024, v * 1024, radiusPx, footPatColor, 6);
+          drawPixelatedCircle(footCtx, u * footW, v * footH, radiusPx, footPatColor, pxStep);
         }
       }
     } else if (pattern.type === 'checks') {
       const cols = 16;
       const rows = 18;
-      const cellW = 1024 / cols;
-      const cellH = 1024 / rows;
+      const cellW = footW / cols;
+      const cellH = footH / rows;
       footCtx.fillStyle = footPatColor;
 
       for (let r = 0; r < rows; r++) {
@@ -662,11 +775,8 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       }
     }
 
-    // Sutil trama de punto en el pie
-    footCtx.fillStyle = 'rgba(0, 0, 0, 0.035)';
-    for (let y = 0; y < 1024; y += 8) {
-      footCtx.fillRect(0, y, 1024, 1.5);
-    }
+    // Trama de punto jersey real sobre todo el pie (coherente con la caña)
+    renderFootKnitOverlay(footCtx, footW, footH, cfg.footColor);
 
     footTex.needsUpdate = true;
 
@@ -796,8 +906,7 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     );
     camera.lookAt(TARGET);
 
-    // 3. Renderer con antialias activo en móvil y escritorio, pixelRatio min(dpr, 2) para bordes suaves en pantallas 2.6x-3x
-    const isMobile = window.innerWidth < 768;
+    // 3. Renderer con calidad adaptativa (fluido en móvil y equipos poco potentes, máxima nitidez en escritorio)
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: false,
@@ -805,20 +914,32 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       preserveDrawingBuffer: false,
     });
     rendererRef.current = renderer;
+
+    const quality = getViewerQualityProfile(renderer, window.innerWidth);
+    qualityProfileRef.current = quality;
+
     renderer.setSize(container.clientWidth, container.clientHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.shadowMap.enabled = false;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality.maxPixelRatio));
+    renderer.shadowMap.enabled = quality.enableRealShadow;
+    if (quality.enableRealShadow) {
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    }
+    // Khronos PBR Neutral: fidelidad exacta de color (blanco puro sin agrisar, colores vivos fieles y negro con detalle)
+    renderer.toneMapping = THREE.NeutralToneMapping;
+    renderer.toneMappingExposure = 1.06;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.setClearColor(0xd4dee8, 1);
+    renderer.setClearColor(0xcfdbe6, 1);
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
     container.appendChild(renderer.domElement);
 
-    const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-    const normalAnisotropy = Math.min(4, maxAnisotropy);
+    const maxAnisotropy = quality.maxAnisotropy;
+    const normalAnisotropy = quality.normalAnisotropy;
+
+    // Entorno fotográfico de estudio (softboxes PMREM procedurales, 0 KB de archivos externos)
+    const studioEnvTex = createStudioSoftboxEnvironment(renderer);
+    scene.environment = studioEnvTex;
 
     // 4. OrbitControls: vertical bloqueado entre ~60° y ~100°, giro horizontal libre, zoom acotado, sin paneo
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -833,76 +954,105 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     controls.minPolarAngle = Math.PI * (60 / 180);
     controls.maxPolarAngle = Math.PI * (100 / 180);
 
-    // 5. Iluminación luminosa de estudio (el calcetín blanco se ve blanco puro y talón/puntera oscuros conservan volumen)
-    const hemiLight = new THREE.HemisphereLight(0xffffff, 0xcbd5e1, 1.45);
+    // 5. Iluminación de estudio de 3 puntos + rebote neutro (esculpe el punto y da volumen a blancos y negros)
+    const hemiLight = new THREE.HemisphereLight(0xfefeff, 0xd4dde6, 0.96);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.55);
-    keyLight.position.set(-2.2, 3.6, 2.8);
+    const keyLight = new THREE.DirectionalLight(0xfffdf8, 1.42);
+    keyLight.position.set(-2.1, 3.8, 2.7);
+    if (quality.enableRealShadow) {
+      keyLight.castShadow = true;
+      keyLight.shadow.mapSize.width = 512;
+      keyLight.shadow.mapSize.height = 512;
+      keyLight.shadow.camera.near = 1.5;
+      keyLight.shadow.camera.far = 9.0;
+      keyLight.shadow.camera.left = -0.9;
+      keyLight.shadow.camera.right = 0.9;
+      keyLight.shadow.camera.top = 1.3;
+      keyLight.shadow.camera.bottom = -0.5;
+      keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.radius = 4;
+    }
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xf1f5f9, 0.85);
-    fillLight.position.set(2.4, 1.8, 2.2);
+    const fillLight = new THREE.DirectionalLight(0xf0f6fc, 0.72);
+    fillLight.position.set(2.5, 1.8, 2.2);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0xffffff, 0.55);
-    rimLight.position.set(1.2, 2.6, -2.6);
+    const rimLight = new THREE.DirectionalLight(0xffffff, 0.88);
+    rimLight.position.set(1.3, 2.6, -2.8);
     scene.add(rimLight);
 
-    // 6. Peana cilíndrica clara de estudio
+    // 6. Peana cilíndrica mate de estudio (con recepción de sombra suave en escritorio)
     const podiumGeo = new THREE.CylinderGeometry(0.40, 0.42, 0.075, 64);
     const podiumMat = new THREE.MeshStandardMaterial({
       color: 0xd5dfe8,
-      roughness: 0.42,
-      metalness: 0.08,
+      roughness: 0.68,
+      metalness: 0.02,
+      envMapIntensity: 0.5,
     });
     const podium = new THREE.Mesh(podiumGeo, podiumMat);
     podium.position.set(0, -0.0375, 0);
+    podium.receiveShadow = quality.enableRealShadow;
     scene.add(podium);
 
-    // Sombra de contacto suave sobre la peana
-    const contactShadowTex = createContactShadowTexture();
-    const contactShadowGeo = new THREE.PlaneGeometry(0.66, 0.66);
+    // Sombra de contacto suave adaptada a la pisada del calcetín sobre la peana
+    const contactShadowTex = createFootprintContactShadowTexture();
+    const contactShadowGeo = new THREE.PlaneGeometry(0.68, 0.68);
     const contactShadowMat = new THREE.MeshBasicMaterial({
       map: contactShadowTex,
       transparent: true,
       depthWrite: false,
+      opacity: quality.enableRealShadow ? 0.78 : 0.95,
     });
     const contactShadow = new THREE.Mesh(contactShadowGeo, contactShadowMat);
     contactShadow.rotation.x = -Math.PI / 2;
-    contactShadow.position.set(-0.08, 0.001, 0.04);
+    contactShadow.position.set(-0.06, 0.0015, 0.03);
     scene.add(contactShadow);
 
-    // 7. Normal Maps: puntadas en V para caña/pie/talón/puntera y canalé para el puño
-    const baseStitchNormal = createKnitStitchNormalTexture(normalAnisotropy);
-    const normalMapLeg = baseStitchNormal ? baseStitchNormal.clone() : null;
-    if (normalMapLeg) {
-      normalMapLeg.repeat.set(21, 26); // se ajusta dinámicamente a grid.width/8 x grid.height/8
-      normalMapLeg.anisotropy = normalAnisotropy;
-      normalMapLeg.needsUpdate = true;
-    }
+    // 7. Mapas PBR textiles procedurales (Normal + Roughness):
+    //    - Punto jersey para caña, pie, talón y puntera
+    //    - Canalé 2x2 profundo para el puño
+    //    - Rizo esponjoso para la planta del pie
+    const jerseyPbr = createJerseyKnitPbrMaps(quality.pbrTileSize, normalAnisotropy);
+    const cuffRibPbr = createCuffRibPbrMaps(quality.pbrTileSize, normalAnisotropy);
+    const terryRizoPbr = createTerryRizoPbrMaps(Math.min(256, quality.pbrTileSize), normalAnisotropy);
+
+    const cloneRepeatTex = (src: THREE.CanvasTexture | null, rx: number, ry: number) => {
+      if (!src) return null;
+      const cloned = src.clone();
+      cloned.repeat.set(rx, ry);
+      cloned.anisotropy = normalAnisotropy;
+      cloned.needsUpdate = true;
+      return cloned;
+    };
+
+    const normalMapLeg = cloneRepeatTex(jerseyPbr.normalMap, 16.8, 21);
+    const roughMapLeg = cloneRepeatTex(jerseyPbr.roughnessMap, 16.8, 21);
     normalMapLegRef.current = normalMapLeg;
+    roughMapLegRef.current = roughMapLeg;
 
-    const normalMapFootHeelToe = baseStitchNormal ? baseStitchNormal.clone() : null;
-    if (normalMapFootHeelToe) {
-      normalMapFootHeelToe.repeat.set(24, 22);
-      normalMapFootHeelToe.anisotropy = normalAnisotropy;
-      normalMapFootHeelToe.needsUpdate = true;
-    }
+    const normalMapFoot = cloneRepeatTex(jerseyPbr.normalMap, 14, 14);
+    const roughMapFoot = cloneRepeatTex(jerseyPbr.roughnessMap, 14, 14);
 
-    const normalMapCuffRib = createCuffRibNormalTexture(normalAnisotropy);
-    if (normalMapCuffRib) {
-      normalMapCuffRib.repeat.set(5, 2);
-      normalMapCuffRib.needsUpdate = true;
-    }
+    // Escala proporcionada a los UV reales de talón (1.36 x 0.30) y puntera (1.17 x 0.50) para puntadas visibles a escala real
+    const normalMapHeel = cloneRepeatTex(jerseyPbr.normalMap, 10, 18);
+    const roughMapHeel = cloneRepeatTex(jerseyPbr.roughnessMap, 10, 18);
+    const normalMapToe = cloneRepeatTex(jerseyPbr.normalMap, 11, 15);
+    const roughMapToe = cloneRepeatTex(jerseyPbr.roughnessMap, 11, 15);
 
-    // 8. Texturas de alta resolución con filtrado suave y anisotropía alta
+    const normalMapCuffRib = cloneRepeatTex(cuffRibPbr.normalMap, 5.25, 2.2);
+    const roughMapCuffRib = cloneRepeatTex(cuffRibPbr.roughnessMap, 5.25, 2.2);
+    cuffRibNormalRef.current = normalMapCuffRib;
+    cuffRibRoughRef.current = roughMapCuffRib;
+
+    // 8. Texturas de color de zona con filtrado suave y anisotropía
     const makeZoneTexture = (
       canvasRef: React.MutableRefObject<HTMLCanvasElement | null>,
       texRef: React.MutableRefObject<THREE.CanvasTexture | null>,
       initialColor: string,
-      width = 1024,
-      height = 1024
+      width = quality.zoneTexSize,
+      height = quality.zoneTexSize
     ) => {
       const canvas = document.createElement('canvas');
       canvas.width = width;
@@ -927,58 +1077,160 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       return tex;
     };
 
-    const cuffTexture = makeZoneTexture(cuffCanvasRef, cuffTextureRef, config.cuffColor, 1024, 1024);
+    const cuffTexture = makeZoneTexture(
+      cuffCanvasRef,
+      cuffTextureRef,
+      config.cuffColor,
+      quality.zoneTexSize,
+      quality.zoneTexSize
+    );
     const legTexture = makeZoneTexture(
       legCanvasRef,
       legTextureRef,
       config.legColor,
-      isMobile ? 672 : 1008,
-      isMobile ? 840 : 1260
+      168 * quality.legCellPx,
+      210 * quality.legCellPx
     );
-    const footTexture = makeZoneTexture(footCanvasRef, footTextureRef, config.footColor, 1024, 1024);
+    const footTexture = makeZoneTexture(
+      footCanvasRef,
+      footTextureRef,
+      config.footColor,
+      quality.zoneTexSize,
+      quality.zoneTexSize
+    );
 
-    // 9. Materiales textiles mates (algodón / poliamida) con relieve suave
-    const cuffMat = new THREE.MeshStandardMaterial({
+    // 9. Materiales físicos de algodón tejido (MeshPhysicalMaterial con sheen, relieve y rugosidad real)
+    const initCuffSheen = computeCottonSheenParams(config.cuffColor);
+    const cuffMat = new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(0xffffff),
       map: cuffTexture,
-      roughness: 0.92,
+      roughness: 0.96,
+      roughnessMap: roughMapCuffRib,
       metalness: 0,
+      envMapIntensity: 0.42,
+      sheen: initCuffSheen.sheen,
+      sheenRoughness: initCuffSheen.sheenRoughness,
+      sheenColor: initCuffSheen.sheenColor,
       normalMap: normalMapCuffRib,
-      normalScale: new THREE.Vector2(0.55, 0.25),
+      normalScale: new THREE.Vector2(1.45, 0.72),
     });
 
-    const legMat = new THREE.MeshStandardMaterial({
+    const initLegSheen = computeCottonSheenParams(config.legColor);
+    const legMat = new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(0xffffff),
       map: legTexture,
-      roughness: 0.92,
+      roughness: 0.96,
+      roughnessMap: roughMapLeg,
       metalness: 0,
+      envMapIntensity: 0.42,
+      sheen: initLegSheen.sheen,
+      sheenRoughness: initLegSheen.sheenRoughness,
+      sheenColor: initLegSheen.sheenColor,
       normalMap: normalMapLeg,
-      normalScale: new THREE.Vector2(0.55, 0.55),
+      normalScale: new THREE.Vector2(1.38, 1.38),
     });
 
-    const heelMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(config.heelToeColor || DEFAULT_HEEL_TOE_COLOR),
-      roughness: 0.94,
+    const initHtHex = config.heelToeColor || DEFAULT_HEEL_TOE_COLOR;
+    const initHtColor = getRealisticDisplayColor(initHtHex);
+    const initHtSheen = computeCottonSheenParams(initHtHex);
+
+    const heelMat = new THREE.MeshPhysicalMaterial({
+      color: initHtColor.clone(),
+      roughness: 0.97,
+      roughnessMap: roughMapHeel,
       metalness: 0,
-      normalMap: normalMapFootHeelToe,
-      normalScale: new THREE.Vector2(0.55, 0.55),
+      envMapIntensity: 0.48,
+      sheen: initHtSheen.sheen,
+      sheenRoughness: initHtSheen.sheenRoughness,
+      sheenColor: initHtSheen.sheenColor.clone(),
+      normalMap: normalMapHeel,
+      normalScale: new THREE.Vector2(1.45, 1.45),
     });
 
-    const footMat = new THREE.MeshStandardMaterial({
+    const initFootSheen = computeCottonSheenParams(config.footColor);
+    const footMat = new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(0xffffff),
       map: footTexture,
-      roughness: 0.93,
+      roughness: 0.96,
+      roughnessMap: roughMapFoot,
       metalness: 0,
-      normalMap: normalMapFootHeelToe,
-      normalScale: new THREE.Vector2(0.5, 0.5),
+      envMapIntensity: 0.42,
+      sheen: initFootSheen.sheen,
+      sheenRoughness: initFootSheen.sheenRoughness,
+      sheenColor: initFootSheen.sheenColor,
+      normalMap: normalMapFoot,
+      normalScale: new THREE.Vector2(1.32, 1.32),
     });
 
-    const toeMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(config.heelToeColor || DEFAULT_HEEL_TOE_COLOR),
-      roughness: 0.94,
+    // Mezcla suave de rizo (felpa mullida) exclusivamente en la planta del pie usando atributo aSoleWeight
+    if (quality.enableSoleRizoShader && terryRizoPbr.normalMap && terryRizoPbr.roughnessMap) {
+      footMat.defines = { ...(footMat.defines || {}), USE_SOLE_RIZO: '' };
+      footMat.onBeforeCompile = (shader) => {
+        shader.uniforms.uTerryNormalMap = { value: terryRizoPbr.normalMap };
+        shader.uniforms.uTerryRoughnessMap = { value: terryRizoPbr.roughnessMap };
+
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+attribute float aSoleWeight;
+varying float vSoleWeight;`
+          )
+          .replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
+vSoleWeight = aSoleWeight;`
+          );
+
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+uniform sampler2D uTerryNormalMap;
+uniform sampler2D uTerryRoughnessMap;
+varying float vSoleWeight;`
+          )
+          .replace(
+            'vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;',
+            `vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
+#ifdef USE_SOLE_RIZO
+  float soleW = clamp( vSoleWeight, 0.0, 1.0 );
+  vec3 rizoN = texture2D( uTerryNormalMap, vNormalMapUv * 0.75 ).xyz * 2.0 - 1.0;
+  rizoN.xy *= 1.85;
+  mapN = normalize( mix( mapN, rizoN, soleW * 0.92 ) );
+#endif`
+          )
+          .replace(
+            '#include <roughnessmap_fragment>',
+            `#include <roughnessmap_fragment>
+#if defined( USE_SOLE_RIZO ) && defined( USE_ROUGHNESSMAP )
+  float soleRough = texture2D( uTerryRoughnessMap, vRoughnessMapUv * 0.75 ).g;
+  roughnessFactor = mix( roughnessFactor, max( roughnessFactor, soleRough * 0.99 ), clamp( vSoleWeight, 0.0, 1.0 ) * 0.90 );
+#endif`
+          )
+          .replace(
+            '#include <map_fragment>',
+            `#include <map_fragment>
+#if defined( USE_SOLE_RIZO ) && defined( USE_NORMALMAP_TANGENTSPACE )
+  float soleGrain = texture2D( uTerryNormalMap, vNormalMapUv * 0.75 ).b;
+  diffuseColor.rgb *= mix( 1.0, 0.93 + 0.09 * soleGrain, clamp( vSoleWeight, 0.0, 1.0 ) );
+#endif`
+          );
+      };
+      footMat.customProgramCacheKey = () => 'mmz-foot-sole-rizo-v2';
+    }
+
+    const toeMat = new THREE.MeshPhysicalMaterial({
+      color: initHtColor.clone(),
+      roughness: 0.97,
+      roughnessMap: roughMapToe,
       metalness: 0,
-      normalMap: normalMapFootHeelToe,
-      normalScale: new THREE.Vector2(0.55, 0.55),
+      envMapIntensity: 0.48,
+      sheen: initHtSheen.sheen,
+      sheenRoughness: initHtSheen.sheenRoughness,
+      sheenColor: initHtSheen.sheenColor.clone(),
+      normalMap: normalMapToe,
+      normalScale: new THREE.Vector2(1.45, 1.45),
     });
 
     materialsRef.current = {
@@ -1008,7 +1260,12 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
                 : mesh.material?.name) || '';
 
             const posAttr = mesh.geometry.attributes.position;
+            const normAttr = mesh.geometry.attributes.normal;
             const uvAttr = mesh.geometry.attributes.uv;
+
+            if (quality.enableRealShadow) {
+              mesh.castShadow = true;
+            }
 
             if (posAttr && uvAttr && (name === 'cuff' || name === 'leg')) {
               let minY = Infinity;
@@ -1021,7 +1278,8 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
               const spanY = Math.max(0.001, maxY - minY);
               for (let i = 0; i < uvAttr.count; i++) {
                 const y = posAttr.getY(i);
-                const u = Math.max(0.0, Math.min(1.0, uvAttr.getX(i)));
+                // Conservar u sin recortar a 1.0 para que el cierre cilíndrico (RepeatWrapping) no genere costura vertical
+                const u = uvAttr.getX(i);
                 const vNorm = Math.max(0.002, Math.min(0.998, (maxY - y) / spanY));
                 uvAttr.setXY(i, u, vNorm);
               }
@@ -1044,6 +1302,7 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
               }
               const spanU3d = Math.max(0.001, maxU3d - minU3d);
               const spanV3d = Math.max(0.001, maxV3d - minV3d);
+              const soleWeights = new Float32Array(posAttr.count);
               for (let i = 0; i < uvAttr.count; i++) {
                 const x = posAttr.getX(i);
                 const y = posAttr.getY(i);
@@ -1053,8 +1312,15 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
                 const uNorm = Math.max(0.002, Math.min(0.998, (u3d - minU3d) / spanU3d));
                 const vNorm = Math.max(0.002, Math.min(0.998, (v3d - minV3d) / spanV3d));
                 uvAttr.setXY(i, uNorm, vNorm);
+
+                // Peso suave [0..1] para rizo acolchado en la planta (sin alterar forma ni posición del modelo)
+                const ny = normAttr ? normAttr.getY(i) : 0;
+                const nyTerm = smoothstep(-0.08, -0.45, ny);
+                const yTerm = smoothstep(0.32, 0.17, y);
+                soleWeights[i] = nyTerm * yTerm;
               }
               uvAttr.needsUpdate = true;
+              mesh.geometry.setAttribute('aSoleWeight', new THREE.BufferAttribute(soleWeights, 1));
             }
 
             if (name === 'cuff') {
@@ -1246,7 +1512,7 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       if (!container || !renderer || !camera) return;
       const width = container.clientWidth;
       const height = container.clientHeight || 1;
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality.maxPixelRatio));
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
       renderer.setSize(width, height);
@@ -1269,13 +1535,23 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       podiumGeo.dispose();
       podiumMat.dispose();
       studioBgTex?.dispose();
+      studioEnvTex.dispose();
       contactShadowGeo.dispose();
       contactShadowMat.dispose();
       contactShadowTex?.dispose();
-      baseStitchNormal?.dispose();
+      jerseyPbr.dispose();
+      cuffRibPbr.dispose();
+      terryRizoPbr.dispose();
       normalMapLeg?.dispose();
-      normalMapFootHeelToe?.dispose();
+      roughMapLeg?.dispose();
+      normalMapFoot?.dispose();
+      roughMapFoot?.dispose();
+      normalMapHeel?.dispose();
+      roughMapHeel?.dispose();
+      normalMapToe?.dispose();
+      roughMapToe?.dispose();
       normalMapCuffRib?.dispose();
+      roughMapCuffRib?.dispose();
       cuffTexture.dispose();
       legTexture.dispose();
       footTexture.dispose();
