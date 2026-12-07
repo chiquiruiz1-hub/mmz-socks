@@ -22,15 +22,25 @@ const TOE_PLANE_N: [number, number, number] = [
   RAW_TOE_N[2] / RAW_TOE_N_LEN,
 ];
 const TOE_CENTER: [number, number, number] = [0.1392, 0.134, -0.027];
-const TOE_PLANE_D = -(
+const TOE_PLANE_D_RAW = -(
   TOE_PLANE_N[0] * TOE_CENTER[0] +
   TOE_PLANE_N[1] * TOE_CENTER[1] +
   TOE_PLANE_N[2] * TOE_CENTER[2]
 );
+// Reducir la puntera ~34 % hacia delante (zona de los dedos, manteniendo corte plano limpio)
+const TOE_TIP_SHIFT = 0.09474;
+const TOE_PLANE_D = TOE_PLANE_D_RAW - TOE_TIP_SHIFT;
 
 // Esfera de corte talón-pie extraída de calcetin-mmz.glb
 const HEEL_SPHERE_C: [number, number, number] = [0.4711, 0.3474, -0.2212];
 const HEEL_SPHERE_R = 0.1405;
+
+export const SOCK_SEAM_PARAMS = {
+  toePlaneN: TOE_PLANE_N,
+  toePlaneD: TOE_PLANE_D,
+  heelCenter: HEEL_SPHERE_C,
+  heelRadius: HEEL_SPHERE_R,
+} as const;
 
 // Plano horizontal de corte puño-pierna extraído de calcetin-mmz.glb
 const CUFF_LEG_Y = 0.88133;
@@ -620,7 +630,7 @@ export function applyUnifiedSockBodyUvs(
   }
 
   // 5. Relajación Conformal-ARAP (local-global similarity) para igualar la relación alto/ancho en pierna y empeine
-  const K = 1.02;
+  const K = 1.15;
   const V = new Float64Array(N);
   for (let i = 0; i < N; i++) V[i] = vVal[i] * K;
 

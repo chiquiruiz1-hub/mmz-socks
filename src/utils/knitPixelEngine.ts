@@ -1185,12 +1185,17 @@ export function buildKnitPixelGrid(
       const colToRowAspect = (0.69 / width) / (0.42 / Math.max(1, legRows));
 
       if (pattern.type === 'stripes') {
-        // Rayas en todo el calcetín (pierna y pie) o solo en la pierna (NUNCA en el puño)
-        const vStart = 4;
-        const vEnd = pattern.stripesZone === 'leg' ? legRows - 4 : height - 4;
+        // Rayas en parte alta de la pierna ('cuff' = justo debajo del puño), toda la pierna o pierna y pie (NUNCA en el puño)
+        const zone = pattern.stripesZone || 'cuff';
+        const vStart = zone === 'cuff' ? 5 : 4;
+        const vEnd =
+          zone === 'cuff'
+            ? Math.max(24, Math.round(legRows * 0.23))
+            : zone === 'leg'
+            ? legRows - 4
+            : height - 4;
         const baseCount = Math.max(2, Math.min(6, pattern.stripesCount || 3));
-        const count =
-          pattern.stripesZone === 'leg' ? baseCount : baseCount * 2;
+        const count = zone === 'all' ? baseCount * 2 : baseCount;
         const step = (vEnd - vStart) / count;
         const ratio =
           pattern.stripesThickness === 'thin'

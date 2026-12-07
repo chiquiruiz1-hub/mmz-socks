@@ -10,14 +10,23 @@ import {
   refineSockCuffLegSeam,
   refineSockFootToeHeelSeams,
   applyUnifiedSockBodyUvs,
+  SOCK_SEAM_PARAMS,
 } from '../../utils/sockMeshSeams';
 import {
   renderGridToKnitCanvas,
   renderKnitMacroRegion,
   renderCuffRibbingOverlay,
-  createKnitStitchNormalTexture,
-  createCuffRibNormalTexture,
 } from '../../utils/knitTextureRenderer';
+import {
+  computeCottonSheenParams,
+  createCuffRibPbrMaps,
+  createFootprintContactShadowTexture,
+  createJerseyKnitPbrMaps,
+  createStudioSoftboxEnvironment,
+  createTerryRizoPbrMaps,
+  getViewerQualityProfile,
+  ViewerQualityProfile,
+} from '../../utils/knitPbrTextures';
 
 interface SockViewer3DProps {
   config: ExtendedSockConfig;
@@ -50,7 +59,7 @@ const PRESETS = {
 type PresetKey = keyof typeof PRESETS;
 
 /**
- * Light studio gradient backdrop texture (contrast for white, black and colored socks, and preserved in PDF/PNG snapshots)
+ * Light studio gradient backdrop texture (contraste limpio para blanco, negro y colores vivos, preservado en capturas PDF/PNG)
  */
 function createStudioBackgroundTexture(): THREE.CanvasTexture | null {
   const canvas = document.createElement('canvas');
@@ -59,19 +68,19 @@ function createStudioBackgroundTexture(): THREE.CanvasTexture | null {
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
-  // Base vertical suave gris-azulado claro a gris medio
+  // Fondo neutro de estudio fotográfico: suficientemente suave para realzar el blanco puro y claro para perfilar el negro
   const vGrad = ctx.createLinearGradient(0, 0, 0, 512);
-  vGrad.addColorStop(0.0, '#D2DCE6');
-  vGrad.addColorStop(0.55, '#DCE5EE');
-  vGrad.addColorStop(1.0, '#B9C6D3');
+  vGrad.addColorStop(0.0, '#C7D3DF');
+  vGrad.addColorStop(0.52, '#D5DFE9');
+  vGrad.addColorStop(1.0, '#B2C0CE');
   ctx.fillStyle = vGrad;
   ctx.fillRect(0, 0, 512, 512);
 
-  // Halo sutil de foco de estudio detrás del calcetín
-  const rGrad = ctx.createRadialGradient(256, 224, 28, 256, 232, 260);
-  rGrad.addColorStop(0.0, 'rgba(244, 248, 252, 0.72)');
-  rGrad.addColorStop(0.6, 'rgba(232, 240, 247, 0.25)');
-  rGrad.addColorStop(1.0, 'rgba(185, 198, 211, 0.0)');
+  // Halo suave de foco de estudio detrás del calcetín
+  const rGrad = ctx.createRadialGradient(256, 224, 24, 256, 232, 265);
+  rGrad.addColorStop(0.0, 'rgba(241, 246, 251, 0.68)');
+  rGrad.addColorStop(0.58, 'rgba(226, 235, 244, 0.24)');
+  rGrad.addColorStop(1.0, 'rgba(178, 192, 206, 0.0)');
   ctx.fillStyle = rGrad;
   ctx.fillRect(0, 0, 512, 512);
 
@@ -82,27 +91,135 @@ function createStudioBackgroundTexture(): THREE.CanvasTexture | null {
 }
 
 /**
- * Soft radial contact shadow texture placed on top of the studio podium
+ * Ajusta el color visual de talón/puntera para que el negro absoluto (#040404)
+ * tenga un mínimo reflectante de algodón real (~#15181E) y muestre punto bajo luz de estudio,
+ * sin alterar nunca la configuración ni el archivo BMP.
  */
-function createContactShadowTexture(): THREE.CanvasTexture | null {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
+function getRealisticDisplayColor(hex: string): THREE.Color {
+  const col = new THREE.Color(hex || '#FFFFFF');
+  const luma = 0.2126 * col.r + 0.7152 * col.g + 0.0722 * col.b;
+  if (luma < 0.014) {
+    col.lerp(new THREE.Color(0x181c22), 0.72);
+  }
+  return col;
+}
 
-  ctx.clearRect(0, 0, 256, 256);
-  const grad = ctx.createRadialGradient(128, 128, 12, 128, 128, 122);
-  grad.addColorStop(0, 'rgba(15, 35, 50, 0.30)');
-  grad.addColorStop(0.5, 'rgba(15, 35, 50, 0.12)');
-  grad.addColorStop(1, 'rgba(15, 35, 50, 0.0)');
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
 
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 256, 256);
+/**
+ * Corrige la muesca/mordisco que trae la malla original del puño (calcetin-mmz.glb)
+ * en el borde superior (y > 0.935, visible sobre todo en vista Lado por el lado izquierdo).
+ * Mide el contorno radial sano en 360° justo debajo (y en [0.915, 0.942]) y reconstruye
+ * suavemente el borde elástico superior sin agujeros ni escalones, recalculando normales.
+ * Talón, puntera, pie y caña quedan 100 % intactos.
+ */
+function repairCuffTopRim(geometry: THREE.BufferGeometry): void {
+  const posAttr = geometry.attributes.position;
+  if (!posAttr) return;
 
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.needsUpdate = true;
-  return texture;
+  let cx = 0;
+  let cz = 0;
+  let cn = 0;
+  for (let i = 0; i < posAttr.count; i++) {
+    const y = posAttr.getY(i);
+    if (y >= 0.91 && y <= 0.94) {
+      cx += posAttr.getX(i);
+      cz += posAttr.getZ(i);
+      cn++;
+    }
+  }
+  if (cn < 10) return;
+  cx /= cn;
+  cz /= cn;
+
+  const bins = 36;
+  const refR = new Float32Array(bins);
+  for (let i = 0; i < posAttr.count; i++) {
+    const y = posAttr.getY(i);
+    if (y < 0.915 || y > 0.942) continue;
+    const dx = posAttr.getX(i) - cx;
+    const dz = posAttr.getZ(i) - cz;
+    const r = Math.hypot(dx, dz);
+    const b = ((Math.floor(((Math.atan2(dz, dx) + Math.PI) / (2 * Math.PI)) * bins) % bins) + bins) % bins;
+    if (r > refR[b]) refR[b] = r;
+  }
+  for (let pass = 0; pass < 3; pass++) {
+    const tmp = new Float32Array(bins);
+    for (let b = 0; b < bins; b++) {
+      tmp[b] = 0.25 * refR[(b - 1 + bins) % bins] + 0.5 * refR[b] + 0.25 * refR[(b + 1) % bins];
+    }
+    refR.set(tmp);
+  }
+
+  const yStart = 0.935;
+  const yEnd = 1.001;
+  const slices = 13;
+  const sliceStep = (yEnd - yStart) / slices;
+  const sliceR: Float32Array[] = Array.from({ length: slices }, () => new Float32Array(bins));
+
+  for (let i = 0; i < posAttr.count; i++) {
+    const y = posAttr.getY(i);
+    if (y <= yStart) continue;
+    const s = Math.max(0, Math.min(slices - 1, Math.floor((y - yStart) / sliceStep)));
+    const dx = posAttr.getX(i) - cx;
+    const dz = posAttr.getZ(i) - cz;
+    const r = Math.hypot(dx, dz);
+    const b = ((Math.floor(((Math.atan2(dz, dx) + Math.PI) / (2 * Math.PI)) * bins) % bins) + bins) % bins;
+    if (r > sliceR[s][b]) sliceR[s][b] = r;
+  }
+
+  for (let s = 0; s < slices; s++) {
+    for (let b = 0; b < bins; b++) {
+      if (sliceR[s][b] === 0) {
+        sliceR[s][b] = s > 0 ? sliceR[s - 1][b] : refR[b];
+      }
+    }
+    const tmp = new Float32Array(bins);
+    for (let b = 0; b < bins; b++) {
+      tmp[b] = 0.2 * sliceR[s][(b - 1 + bins) % bins] + 0.6 * sliceR[s][b] + 0.2 * sliceR[s][(b + 1) % bins];
+    }
+    sliceR[s].set(tmp);
+  }
+
+  for (let i = 0; i < posAttr.count; i++) {
+    const y = posAttr.getY(i);
+    if (y <= yStart) continue;
+
+    const dx = posAttr.getX(i) - cx;
+    const dz = posAttr.getZ(i) - cz;
+    const r = Math.hypot(dx, dz);
+    if (r < 1e-4) continue;
+
+    const angF = ((Math.atan2(dz, dx) + Math.PI) / (2 * Math.PI)) * bins;
+    const b0 = ((Math.floor(angF) % bins) + bins) % bins;
+    const b1 = (b0 + 1) % bins;
+    const bf = angF - Math.floor(angF);
+
+    const rRef = refR[b0] * (1 - bf) + refR[b1] * bf;
+    const tY = Math.max(0, Math.min(1, (y - yStart) / (1.0 - yStart)));
+    const sf = tY * (slices - 1);
+    const s0 = Math.floor(sf);
+    const s1 = Math.min(slices - 1, s0 + 1);
+    const sFrac = sf - s0;
+
+    const rAct0 = sliceR[s0][b0] * (1 - bf) + sliceR[s0][b1] * bf;
+    const rAct1 = sliceR[s1][b0] * (1 - bf) + sliceR[s1][b1] * bf;
+    const rAct = Math.max(0.05, rAct0 * (1 - sFrac) + rAct1 * sFrac);
+
+    const bevel = 1.0 - 0.03 * smoothstep(0.75, 1.0, tY);
+    const rTarget = rRef * bevel;
+    const blend = smoothstep(0.0, 0.20, tY);
+    const scale = 1.0 + (rTarget / rAct - 1.0) * blend;
+
+    posAttr.setX(i, cx + dx * scale);
+    posAttr.setZ(i, cz + dz * scale);
+  }
+
+  posAttr.needsUpdate = true;
+  geometry.computeVertexNormals();
 }
 
 // ---------------------------------------------------------------------------
@@ -560,13 +677,18 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
   const sceneRef = useRef<THREE.Scene | null>(null);
 
   const materialsRef = useRef<{
-    cuff: THREE.MeshStandardMaterial;
-    leg: THREE.MeshStandardMaterial;
-    heel: THREE.MeshStandardMaterial;
-    toe: THREE.MeshStandardMaterial;
+    cuff: THREE.MeshPhysicalMaterial;
+    leg: THREE.MeshPhysicalMaterial;
+    heel: THREE.MeshPhysicalMaterial;
+    toe: THREE.MeshPhysicalMaterial;
   } | null>(null);
 
   const normalMapLegRef = useRef<THREE.CanvasTexture | null>(null);
+  const roughMapLegRef = useRef<THREE.CanvasTexture | null>(null);
+  const cuffRibNormalRef = useRef<THREE.CanvasTexture | null>(null);
+  const cuffRibRoughRef = useRef<THREE.CanvasTexture | null>(null);
+  const qualityProfileRef = useRef<ViewerQualityProfile | null>(null);
+  const seamColorUniformRef = useRef<{ value: THREE.Color } | null>(null);
 
   const cuffCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const cuffTextureRef = useRef<THREE.CanvasTexture | null>(null);
@@ -691,21 +813,49 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     const cuffCtx = cuffCanvas.getContext('2d');
     if (!cuffCtx) return;
 
-    // 0. Actualizar color de TALÓN Y PUNTERA (solo color liso; geometría, medida y posición 100% fijas)
+    // 0. Actualizar color y sheen real de algodón de puño, cuerpo, talón y puntera
+    const htColor = cfg.heelToeColor || DEFAULT_HEEL_TOE_COLOR;
+    const htDisplay = getRealisticDisplayColor(htColor);
     if (mats) {
-      const htColor = cfg.heelToeColor || DEFAULT_HEEL_TOE_COLOR;
-      mats.heel.color.set(htColor);
-      mats.toe.color.set(htColor);
+      mats.heel.color.copy(htDisplay);
+      mats.toe.color.copy(htDisplay);
+
+      const applySheen = (mat: THREE.MeshPhysicalMaterial, hex: string) => {
+        const sp = computeCottonSheenParams(hex);
+        mat.sheen = sp.sheen;
+        mat.sheenRoughness = sp.sheenRoughness;
+        mat.sheenColor.copy(sp.sheenColor);
+      };
+      applySheen(mats.cuff, cfg.cuffColor);
+      applySheen(mats.leg, cfg.legColor);
+      applySheen(mats.heel, htColor);
+      applySheen(mats.toe, htColor);
+
+      if (seamColorUniformRef.current) {
+        seamColorUniformRef.current.value.copy(htDisplay);
+      }
     }
 
     const needles = cfg.needleCount === 200 ? 200 : 168;
+    const cuffW = cuffCanvas.width;
+    const cuffH = cuffCanvas.height;
 
     // =========================================================================
-    // 1. CUFF CANVAS (Puño SIEMPRE en color liso con acanalado canalé, sin dibujo)
+    // 1. CUFF CANVAS (Puño SIEMPRE en color liso con acanalado canalé 2x2 real)
     // =========================================================================
     cuffCtx.fillStyle = cfg.cuffColor;
-    cuffCtx.fillRect(0, 0, 1024, 1024);
-    renderCuffRibbingOverlay(cuffCtx, 1024, 1024, needles);
+    cuffCtx.fillRect(0, 0, cuffW, cuffH);
+    renderCuffRibbingOverlay(cuffCtx, cuffW, cuffH, needles, cfg.cuffColor);
+
+    const cuffRibRepeatX = needles / 32;
+    if (cuffRibNormalRef.current) {
+      cuffRibNormalRef.current.repeat.set(cuffRibRepeatX, 2.2);
+      cuffRibNormalRef.current.needsUpdate = true;
+    }
+    if (cuffRibRoughRef.current) {
+      cuffRibRoughRef.current.repeat.set(cuffRibRepeatX, 2.2);
+      cuffRibRoughRef.current.needsUpdate = true;
+    }
     cuffTex.needsUpdate = true;
 
     // =========================================================================
@@ -717,14 +867,16 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       onGridReadyRef.current(grid);
     }
 
-    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+    const cellPx =
+      qualityProfileRef.current?.legCellPx ??
+      (typeof window !== 'undefined' && window.innerWidth < 768 ? 4 : 6);
 
     const syncZoneTexture = (
       canvas: HTMLCanvasElement,
       prevW: number,
       prevH: number,
       texRef: React.MutableRefObject<THREE.CanvasTexture | null>,
-      mat?: THREE.MeshStandardMaterial
+      mat?: THREE.MeshPhysicalMaterial
     ) => {
       const curTex = texRef.current;
       if (!curTex) return;
@@ -753,12 +905,24 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     // Cuerpo completo continuo (pierna + pie hasta la puntera) en una sola textura unificada
     const prevLegW = legCanvas.width;
     const prevLegH = legCanvas.height;
-    renderGridToKnitCanvas(grid, legCanvas, isMobile);
+    renderGridToKnitCanvas(
+      grid,
+      legCanvas,
+      cellPx <= 4,
+      cellPx,
+      grid.hasFullDesign ? undefined : cfg.legColor
+    );
     syncZoneTexture(legCanvas, prevLegW, prevLegH, legTextureRef, mats?.leg);
 
+    const legNormRx = grid.width / 10;
+    const legNormRy = grid.height / 10;
     if (normalMapLegRef.current) {
-      normalMapLegRef.current.repeat.set(grid.width / 8, grid.height / 8);
+      normalMapLegRef.current.repeat.set(legNormRx, legNormRy);
       normalMapLegRef.current.needsUpdate = true;
+    }
+    if (roughMapLegRef.current) {
+      roughMapLegRef.current.repeat.set(legNormRx, legNormRy);
+      roughMapLegRef.current.needsUpdate = true;
     }
 
     if (forceKey) {
@@ -933,8 +1097,7 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     );
     camera.lookAt(TARGET);
 
-    // 3. Renderer con antialias activo en móvil y escritorio, pixelRatio min(dpr, 2) para bordes suaves en pantallas 2.6x-3x
-    const isMobile = window.innerWidth < 768;
+    // 3. Renderer con calidad adaptativa y tono neutro Khronos PBR (fidelidad de color + blanco limpio + negro con detalle)
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: false,
@@ -942,20 +1105,31 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       preserveDrawingBuffer: false,
     });
     rendererRef.current = renderer;
+
+    const quality = getViewerQualityProfile(renderer, window.innerWidth);
+    qualityProfileRef.current = quality;
+
     renderer.setSize(container.clientWidth, container.clientHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.shadowMap.enabled = false;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality.maxPixelRatio));
+    renderer.shadowMap.enabled = quality.enableRealShadow;
+    if (quality.enableRealShadow) {
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    }
+    renderer.toneMapping = THREE.NeutralToneMapping;
+    renderer.toneMappingExposure = 1.02;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.setClearColor(0xd4dee8, 1);
+    renderer.setClearColor(0xcfdbe6, 1);
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
     container.appendChild(renderer.domElement);
 
-    const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-    const normalAnisotropy = Math.min(4, maxAnisotropy);
+    const maxAnisotropy = quality.maxAnisotropy;
+    const normalAnisotropy = quality.normalAnisotropy;
+
+    // Entorno fotográfico de estudio (softboxes PMREM procedurales, 0 KB de archivos externos)
+    const studioEnvTex = createStudioSoftboxEnvironment(renderer);
+    scene.environment = studioEnvTex;
 
     // 4. OrbitControls: vertical bloqueado entre ~60° y ~100°, giro horizontal libre, zoom acotado, sin paneo
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -970,76 +1144,101 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     controls.minPolarAngle = Math.PI * (60 / 180);
     controls.maxPolarAngle = Math.PI * (100 / 180);
 
-    // 5. Iluminación luminosa de estudio (el calcetín blanco se ve blanco puro y talón/puntera oscuros conservan volumen)
-    const hemiLight = new THREE.HemisphereLight(0xffffff, 0xcbd5e1, 1.45);
+    // 5. Iluminación de estudio calibrada (esculpe el punto en blanco puro y conserva volumen en negros)
+    const hemiLight = new THREE.HemisphereLight(0xfefeff, 0xcad5e0, 0.72);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.55);
-    keyLight.position.set(-2.2, 3.6, 2.8);
+    const keyLight = new THREE.DirectionalLight(0xfffdf9, 1.56);
+    keyLight.position.set(-2.7, 3.3, 2.3);
+    if (quality.enableRealShadow) {
+      keyLight.castShadow = true;
+      keyLight.shadow.mapSize.width = 512;
+      keyLight.shadow.mapSize.height = 512;
+      keyLight.shadow.camera.near = 1.5;
+      keyLight.shadow.camera.far = 9.0;
+      keyLight.shadow.camera.left = -0.9;
+      keyLight.shadow.camera.right = 0.9;
+      keyLight.shadow.camera.top = 1.3;
+      keyLight.shadow.camera.bottom = -0.5;
+      keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.radius = 4;
+    }
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xf1f5f9, 0.85);
-    fillLight.position.set(2.4, 1.8, 2.2);
+    const fillLight = new THREE.DirectionalLight(0xeef4fb, 0.56);
+    fillLight.position.set(2.6, 1.7, 2.1);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0xffffff, 0.55);
-    rimLight.position.set(1.2, 2.6, -2.6);
+    const rimLight = new THREE.DirectionalLight(0xffffff, 0.92);
+    rimLight.position.set(1.4, 2.5, -2.8);
     scene.add(rimLight);
 
-    // 6. Peana cilíndrica clara de estudio
+    // 6. Peana cilíndrica mate de estudio (con recepción de sombra suave en escritorio)
     const podiumGeo = new THREE.CylinderGeometry(0.40, 0.42, 0.075, 64);
     const podiumMat = new THREE.MeshStandardMaterial({
       color: 0xd5dfe8,
-      roughness: 0.42,
-      metalness: 0.08,
+      roughness: 0.68,
+      metalness: 0.02,
+      envMapIntensity: 0.5,
     });
     const podium = new THREE.Mesh(podiumGeo, podiumMat);
     podium.position.set(0, -0.0375, 0);
+    podium.receiveShadow = quality.enableRealShadow;
     scene.add(podium);
 
-    // Sombra de contacto suave sobre la peana
-    const contactShadowTex = createContactShadowTexture();
-    const contactShadowGeo = new THREE.PlaneGeometry(0.66, 0.66);
+    // Sombra de contacto adaptada a la pisada del calcetín sobre la peana
+    const contactShadowTex = createFootprintContactShadowTexture();
+    const contactShadowGeo = new THREE.PlaneGeometry(0.68, 0.68);
     const contactShadowMat = new THREE.MeshBasicMaterial({
       map: contactShadowTex,
       transparent: true,
       depthWrite: false,
+      opacity: quality.enableRealShadow ? 0.78 : 0.95,
     });
     const contactShadow = new THREE.Mesh(contactShadowGeo, contactShadowMat);
     contactShadow.rotation.x = -Math.PI / 2;
-    contactShadow.position.set(-0.08, 0.001, 0.04);
+    contactShadow.position.set(-0.06, 0.0015, 0.03);
     scene.add(contactShadow);
 
-    // 7. Normal Maps: puntadas en V para caña/pie/talón/puntera y canalé para el puño
-    const baseStitchNormal = createKnitStitchNormalTexture(normalAnisotropy);
-    const normalMapLeg = baseStitchNormal ? baseStitchNormal.clone() : null;
-    if (normalMapLeg) {
-      normalMapLeg.repeat.set(21, 26); // se ajusta dinámicamente a grid.width/8 x grid.height/8
-      normalMapLeg.anisotropy = normalAnisotropy;
-      normalMapLeg.needsUpdate = true;
-    }
+    // 7. Mapas PBR textiles procedurales (Normal + Roughness):
+    //    - Punto jersey para caña, pie, talón y puntera
+    //    - Canalé 2x2 profundo para el puño
+    //    - Rizo esponjoso para la planta del pie
+    const jerseyPbr = createJerseyKnitPbrMaps(quality.pbrTileSize, normalAnisotropy);
+    const cuffRibPbr = createCuffRibPbrMaps(quality.pbrTileSize, normalAnisotropy);
+    const terryRizoPbr = createTerryRizoPbrMaps(Math.min(256, quality.pbrTileSize), normalAnisotropy);
+
+    const cloneRepeatTex = (src: THREE.CanvasTexture | null, rx: number, ry: number) => {
+      if (!src) return null;
+      const cloned = src.clone();
+      cloned.repeat.set(rx, ry);
+      cloned.anisotropy = normalAnisotropy;
+      cloned.needsUpdate = true;
+      return cloned;
+    };
+
+    const normalMapLeg = cloneRepeatTex(jerseyPbr.normalMap, 16.8, 39);
+    const roughMapLeg = cloneRepeatTex(jerseyPbr.roughnessMap, 16.8, 39);
     normalMapLegRef.current = normalMapLeg;
+    roughMapLegRef.current = roughMapLeg;
 
-    const normalMapFootHeelToe = baseStitchNormal ? baseStitchNormal.clone() : null;
-    if (normalMapFootHeelToe) {
-      normalMapFootHeelToe.repeat.set(24, 22);
-      normalMapFootHeelToe.anisotropy = normalAnisotropy;
-      normalMapFootHeelToe.needsUpdate = true;
-    }
+    const normalMapHeel = cloneRepeatTex(jerseyPbr.normalMap, 10, 18);
+    const roughMapHeel = cloneRepeatTex(jerseyPbr.roughnessMap, 10, 18);
+    const normalMapToe = cloneRepeatTex(jerseyPbr.normalMap, 11, 15);
+    const roughMapToe = cloneRepeatTex(jerseyPbr.roughnessMap, 11, 15);
 
-    const normalMapCuffRib = createCuffRibNormalTexture(normalAnisotropy);
-    if (normalMapCuffRib) {
-      normalMapCuffRib.repeat.set(5, 2);
-      normalMapCuffRib.needsUpdate = true;
-    }
+    const normalMapCuffRib = cloneRepeatTex(cuffRibPbr.normalMap, 5.25, 2.2);
+    const roughMapCuffRib = cloneRepeatTex(cuffRibPbr.roughnessMap, 5.25, 2.2);
+    cuffRibNormalRef.current = normalMapCuffRib;
+    cuffRibRoughRef.current = roughMapCuffRib;
 
-    // 8. Texturas de alta resolución con filtrado suave y anisotropía alta
+    // 8. Texturas de color de zona con filtrado suave y anisotropía
     const makeZoneTexture = (
       canvasRef: React.MutableRefObject<HTMLCanvasElement | null>,
       texRef: React.MutableRefObject<THREE.CanvasTexture | null>,
       initialColor: string,
-      width = 1024,
-      height = 1024
+      width = quality.zoneTexSize,
+      height = quality.zoneTexSize
     ) => {
       const canvas = document.createElement('canvas');
       canvas.width = width;
@@ -1064,49 +1263,200 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       return tex;
     };
 
-    const cuffTexture = makeZoneTexture(cuffCanvasRef, cuffTextureRef, config.cuffColor, 1024, 1024);
+    const cuffTexture = makeZoneTexture(
+      cuffCanvasRef,
+      cuffTextureRef,
+      config.cuffColor,
+      quality.zoneTexSize,
+      quality.zoneTexSize
+    );
     const legTexture = makeZoneTexture(
       legCanvasRef,
       legTextureRef,
       config.legColor,
-      isMobile ? 672 : 1008,
-      isMobile ? 1800 : 2700
+      168 * quality.legCellPx,
+      450 * quality.legCellPx
     );
 
-    // 9. Materiales textiles mates (algodón / poliamida) con relieve suave
-    const cuffMat = new THREE.MeshStandardMaterial({
+    // 9. Materiales físicos de algodón tejido (MeshPhysicalMaterial con sheen, relieve PBR y rugosidad real)
+    const initCuffSheen = computeCottonSheenParams(config.cuffColor);
+    const cuffMat = new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(0xffffff),
       map: cuffTexture,
-      roughness: 0.92,
+      roughness: 0.96,
+      roughnessMap: roughMapCuffRib,
       metalness: 0,
+      envMapIntensity: 0.34,
+      sheen: initCuffSheen.sheen,
+      sheenRoughness: initCuffSheen.sheenRoughness,
+      sheenColor: initCuffSheen.sheenColor,
       normalMap: normalMapCuffRib,
-      normalScale: new THREE.Vector2(0.55, 0.25),
+      normalScale: new THREE.Vector2(1.5, 0.75),
     });
 
-    const legMat = new THREE.MeshStandardMaterial({
+    const initLegSheen = computeCottonSheenParams(config.legColor);
+    const legMat = new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(0xffffff),
       map: legTexture,
-      roughness: 0.92,
+      roughness: 0.96,
+      roughnessMap: roughMapLeg,
       metalness: 0,
+      envMapIntensity: 0.32,
+      sheen: initLegSheen.sheen,
+      sheenRoughness: initLegSheen.sheenRoughness,
+      sheenColor: initLegSheen.sheenColor,
       normalMap: normalMapLeg,
-      normalScale: new THREE.Vector2(0.55, 0.55),
+      normalScale: new THREE.Vector2(1.65, 1.65),
     });
 
-    const heelMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(config.heelToeColor || DEFAULT_HEEL_TOE_COLOR),
-      roughness: 0.94,
+    const initHtHex = config.heelToeColor || DEFAULT_HEEL_TOE_COLOR;
+    const initHtColor = getRealisticDisplayColor(initHtHex);
+    const initHtSheen = computeCottonSheenParams(initHtHex);
+
+    const seamColorUniform = { value: initHtColor.clone() };
+    seamColorUniformRef.current = seamColorUniform;
+    const heelCenterVec = new THREE.Vector3(...SOCK_SEAM_PARAMS.heelCenter);
+    const toeNormalVec = new THREE.Vector3(...SOCK_SEAM_PARAMS.toePlaneN);
+
+    const enableSoleRizo = Boolean(
+      quality.enableSoleRizoShader &&
+        terryRizoPbr.normalMap &&
+        terryRizoPbr.roughnessMap &&
+        terryRizoPbr.aoMap
+    );
+
+    // Costura tejida sutil exactamente sobre los cortes limpios de talón/puntera + rizo esponjoso en planta del pie
+    const applyBodySeamAndRizoShader = (
+      mat: THREE.MeshPhysicalMaterial,
+      role: 'body' | 'heel' | 'toe'
+    ) => {
+      if (role === 'body' && enableSoleRizo) {
+        mat.defines = { ...(mat.defines || {}), USE_SOLE_RIZO: '' };
+      }
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uHeelCenter = { value: heelCenterVec };
+        shader.uniforms.uHeelRadius = { value: SOCK_SEAM_PARAMS.heelRadius };
+        shader.uniforms.uToeN = { value: toeNormalVec };
+        shader.uniforms.uToeD = { value: SOCK_SEAM_PARAMS.toePlaneD };
+        shader.uniforms.uHeelToeColor = seamColorUniform;
+        if (role === 'body' && enableSoleRizo) {
+          shader.uniforms.uTerryNormalMap = { value: terryRizoPbr.normalMap };
+          shader.uniforms.uTerryRoughnessMap = { value: terryRizoPbr.roughnessMap };
+          shader.uniforms.uTerryAoMap = { value: terryRizoPbr.aoMap };
+        }
+
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+attribute float aSoleWeight;
+varying float vSoleWeight;
+varying vec3 vSockLocalPos;`
+          )
+          .replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
+vSoleWeight = aSoleWeight;
+vSockLocalPos = position;`
+          );
+
+        const seamDistExpr =
+          role === 'heel'
+            ? 'abs( length( vSockLocalPos - uHeelCenter ) - uHeelRadius )'
+            : role === 'toe'
+              ? 'abs( dot( vSockLocalPos, uToeN ) + uToeD )'
+              : 'min( abs( length( vSockLocalPos - uHeelCenter ) - uHeelRadius ), abs( dot( vSockLocalPos, uToeN ) + uToeD ) )';
+
+        const seamMaskGuard = role === 'body' ? 'step( vSockLocalPos.y, 0.54 )' : '1.0';
+        const grooveColorExpr =
+          role === 'body'
+            ? `float mmzColorDiff = length( uHeelToeColor - diffuseColor.rgb );
+float mmzGrooveAmp = mix( 0.018, 0.060, clamp( mmzColorDiff * 1.35, 0.0, 1.0 ) );`
+            : `float mmzGrooveAmp = 0.042;`;
+
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+uniform vec3 uHeelCenter;
+uniform float uHeelRadius;
+uniform vec3 uToeN;
+uniform float uToeD;
+uniform vec3 uHeelToeColor;
+varying float vSoleWeight;
+varying vec3 vSockLocalPos;
+#ifdef USE_SOLE_RIZO
+  uniform sampler2D uTerryNormalMap;
+  uniform sampler2D uTerryRoughnessMap;
+  uniform sampler2D uTerryAoMap;
+#endif`
+          )
+          .replace(
+            '#include <map_fragment>',
+            `#include <map_fragment>
+#if defined( USE_SOLE_RIZO ) && defined( USE_NORMALMAP_TANGENTSPACE )
+  float mmzSoleMask = clamp( vSoleWeight, 0.0, 1.0 );
+  float mmzSoleAo = texture2D( uTerryAoMap, vNormalMapUv * 0.62 ).r;
+  vec3 mmzRizoShade = mix( vec3(0.76, 0.79, 0.83), vec3(1.02, 1.02, 1.02), mmzSoleAo );
+  diffuseColor.rgb *= mix( vec3(1.0), mmzRizoShade, mmzSoleMask );
+#endif
+float mmzSeamDist = ${seamDistExpr};
+float mmzSeamGroove = exp( -( mmzSeamDist * mmzSeamDist ) / ( 0.0020 * 0.0020 ) ) * ${seamMaskGuard};
+${grooveColorExpr}
+diffuseColor.rgb *= ( 1.0 - mmzGrooveAmp * mmzSeamGroove );`
+          )
+          .replace(
+            'vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;',
+            `vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
+#ifdef USE_SOLE_RIZO
+  float soleW = clamp( vSoleWeight, 0.0, 1.0 );
+  vec3 rizoN = texture2D( uTerryNormalMap, vNormalMapUv * 0.62 ).xyz * 2.0 - 1.0;
+  rizoN.xy *= 2.35;
+  mapN = normalize( mix( mapN, rizoN, soleW * 0.94 ) );
+#endif`
+          )
+          .replace(
+            '#include <roughnessmap_fragment>',
+            `#include <roughnessmap_fragment>
+#if defined( USE_SOLE_RIZO ) && defined( USE_ROUGHNESSMAP )
+  float soleRough = texture2D( uTerryRoughnessMap, vRoughnessMapUv * 0.62 ).g;
+  roughnessFactor = mix( roughnessFactor, max( roughnessFactor, soleRough * 0.99 ), clamp( vSoleWeight, 0.0, 1.0 ) * 0.92 );
+#endif`
+          );
+      };
+      mat.customProgramCacheKey = () =>
+        `mmz-fullsock-seam-${role}-${role === 'body' && enableSoleRizo ? 'rizo' : 'base'}-v2`;
+    };
+
+    const heelMat = new THREE.MeshPhysicalMaterial({
+      color: initHtColor.clone(),
+      roughness: 0.96,
+      roughnessMap: roughMapHeel,
       metalness: 0,
-      normalMap: normalMapFootHeelToe,
-      normalScale: new THREE.Vector2(0.55, 0.55),
+      envMapIntensity: 0.35,
+      sheen: initHtSheen.sheen,
+      sheenRoughness: initHtSheen.sheenRoughness,
+      sheenColor: initHtSheen.sheenColor.clone(),
+      normalMap: normalMapHeel,
+      normalScale: new THREE.Vector2(1.55, 1.55),
     });
 
-    const toeMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(config.heelToeColor || DEFAULT_HEEL_TOE_COLOR),
-      roughness: 0.94,
+    const toeMat = new THREE.MeshPhysicalMaterial({
+      color: initHtColor.clone(),
+      roughness: 0.96,
+      roughnessMap: roughMapToe,
       metalness: 0,
-      normalMap: normalMapFootHeelToe,
-      normalScale: new THREE.Vector2(0.55, 0.55),
+      envMapIntensity: 0.35,
+      sheen: initHtSheen.sheen,
+      sheenRoughness: initHtSheen.sheenRoughness,
+      sheenColor: initHtSheen.sheenColor.clone(),
+      normalMap: normalMapToe,
+      normalScale: new THREE.Vector2(1.55, 1.55),
     });
+
+    applyBodySeamAndRizoShader(legMat, 'body');
+    applyBodySeamAndRizoShader(heelMat, 'heel');
+    applyBodySeamAndRizoShader(toeMat, 'toe');
 
     materialsRef.current = {
       cuff: cuffMat,
@@ -1115,7 +1465,7 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       toe: toeMat,
     };
 
-    // 10. Cargar modelo 3D (/calcetin-mmz.glb) manteniendo talón y puntera 100% fijos
+    // 10. Cargar modelo 3D (/calcetin-mmz.glb)
     const loader = new GLTFLoader();
     loader.load(
       '/calcetin-mmz.glb',
@@ -1144,6 +1494,7 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
         });
         if (cuffMeshRef && legMeshRef) {
           refineSockCuffLegSeam(cuffMeshRef, legMeshRef);
+          repairCuffTopRim((cuffMeshRef as THREE.Mesh).geometry);
         }
         if (footMeshRef && toeMeshRef && heelMeshRef) {
           refineSockFootToeHeelSeams(footMeshRef, toeMeshRef, heelMeshRef);
@@ -1151,6 +1502,23 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
         if (legMeshRef && footMeshRef) {
           applyUnifiedSockBodyUvs(legMeshRef, footMeshRef, heelMeshRef);
         }
+
+        const computeSoleWeightsAttr = (geo: THREE.BufferGeometry, zeroOnly: boolean) => {
+          const pAttr = geo.attributes.position;
+          const nAttr = geo.attributes.normal;
+          if (!pAttr) return;
+          const weights = new Float32Array(pAttr.count);
+          if (!zeroOnly) {
+            for (let i = 0; i < pAttr.count; i++) {
+              const y = pAttr.getY(i);
+              const ny = nAttr ? nAttr.getY(i) : 0;
+              const nyTerm = smoothstep(0.18, -0.32, ny);
+              const yTerm = smoothstep(0.32, 0.14, y);
+              weights[i] = nyTerm * yTerm;
+            }
+          }
+          geo.setAttribute('aSoleWeight', new THREE.BufferAttribute(weights, 1));
+        };
 
         gltf.scene.traverse((child) => {
           if ((child as THREE.Mesh).isMesh) {
@@ -1163,6 +1531,10 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
 
             const posAttr = mesh.geometry.attributes.position;
             const uvAttr = mesh.geometry.attributes.uv;
+
+            if (quality.enableRealShadow) {
+              mesh.castShadow = true;
+            }
 
             if (posAttr && uvAttr && name === 'cuff') {
               let minY = Infinity;
@@ -1184,11 +1556,17 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
 
             if (name === 'cuff') {
               mesh.material = cuffMat;
-            } else if (name === 'leg' || name === 'foot') {
+            } else if (name === 'leg') {
+              computeSoleWeightsAttr(mesh.geometry, true);
+              mesh.material = legMat;
+            } else if (name === 'foot') {
+              computeSoleWeightsAttr(mesh.geometry, false);
               mesh.material = legMat;
             } else if (name === 'heel') {
+              computeSoleWeightsAttr(mesh.geometry, true);
               mesh.material = heelMat;
             } else if (name === 'toe') {
+              computeSoleWeightsAttr(mesh.geometry, true);
               mesh.material = toeMat;
             }
           }
@@ -1344,19 +1722,27 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     controls.addEventListener('change', requestRender);
     controls.addEventListener('start', requestRender);
 
+    let isInViewport = true;
+    const syncVisibility = () => {
+      const active = isInViewport && document.visibilityState !== 'hidden';
+      isVisibleRef.current = active;
+      if (active) {
+        requestRender();
+      } else if (rafActive) {
+        cancelAnimationFrame(animationFrameId);
+        rafActive = false;
+      }
+    };
+
     const visibilityObserver = new IntersectionObserver(
       ([entry]) => {
-        isVisibleRef.current = entry.isIntersecting;
-        if (entry.isIntersecting) {
-          requestRender();
-        } else if (rafActive) {
-          cancelAnimationFrame(animationFrameId);
-          rafActive = false;
-        }
+        isInViewport = entry.isIntersecting;
+        syncVisibility();
       },
       { rootMargin: '150px' }
     );
     visibilityObserver.observe(container);
+    document.addEventListener('visibilitychange', syncVisibility);
 
     requestRender();
 
@@ -1364,7 +1750,7 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       if (!container || !renderer || !camera) return;
       const width = container.clientWidth;
       const height = container.clientHeight || 1;
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality.maxPixelRatio));
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
       renderer.setSize(width, height);
@@ -1380,6 +1766,7 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       container.removeEventListener('pointerdown', handleUserInteraction);
       controls.removeEventListener('change', requestRender);
       controls.removeEventListener('start', requestRender);
+      document.removeEventListener('visibilitychange', syncVisibility);
       visibilityObserver.disconnect();
       resizeObserver.disconnect();
       controls.dispose();
@@ -1387,13 +1774,21 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       podiumGeo.dispose();
       podiumMat.dispose();
       studioBgTex?.dispose();
+      studioEnvTex?.dispose();
       contactShadowGeo.dispose();
       contactShadowMat.dispose();
       contactShadowTex?.dispose();
-      baseStitchNormal?.dispose();
+      jerseyPbr.dispose();
+      cuffRibPbr.dispose();
+      terryRizoPbr.dispose();
       normalMapLeg?.dispose();
-      normalMapFootHeelToe?.dispose();
+      roughMapLeg?.dispose();
+      normalMapHeel?.dispose();
+      roughMapHeel?.dispose();
+      normalMapToe?.dispose();
+      roughMapToe?.dispose();
       normalMapCuffRib?.dispose();
+      roughMapCuffRib?.dispose();
       cuffTexture.dispose();
       legTextureRef.current?.dispose();
       cuffMat.dispose();
@@ -1511,157 +1906,164 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
   return (
     <div
       data-testid="sock-viewer-card"
-      className="relative w-full h-[380px] sm:h-[450px] md:h-[500px] rounded-3xl overflow-hidden bg-gradient-to-b from-[#D2DCE6] via-[#DCE5EE] to-[#B9C6D3] border border-slate-300/80 shadow-float select-none flex flex-col justify-between"
+      className="relative w-full rounded-3xl overflow-hidden bg-gradient-to-b from-[#D2DCE6] via-[#DCE5EE] to-[#B9C6D3] border border-slate-300/80 shadow-float select-none flex flex-col"
     >
-      {/* Top Overlay: View Presets, Mover logo, Lupa & Auto Rotate */}
-      {!lupaOpen && !isMoveLogoOpen && (
-        <div className="absolute top-2.5 sm:top-4 left-2.5 sm:left-4 right-2.5 sm:right-4 z-20 flex flex-wrap items-center justify-between pointer-events-none gap-1.5 sm:gap-2">
-          {/* Camera Preset Buttons */}
-          <div className="flex items-center gap-0.5 sm:gap-1 bg-petrol-dark/80 backdrop-blur-md p-1 rounded-2xl shadow-md border border-white/20 pointer-events-auto">
-            {(['frente', 'lado', 'talon'] as PresetKey[]).map((key) => (
-              <button
-                key={key}
-                type="button"
-                data-testid={`btn-preset-${key}`}
-                onClick={() => setCameraPreset(key)}
-                className={`px-2 sm:px-3 min-h-[36px] text-[11px] sm:text-xs font-bold rounded-xl transition-all capitalize whitespace-nowrap ${
-                  activePreset === key && !autoRotate
-                    ? 'bg-yarn-mustard text-petrol-dark shadow-xs'
-                    : 'text-white/90 hover:bg-white/10'
-                }`}
-              >
-                {key === 'talon' ? 'Talón' : key}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex items-center gap-1 sm:gap-2 pointer-events-auto">
-            {canMoveLogo && (
-              <button
-                type="button"
-                data-testid="btn-move-logo"
-                onClick={() => {
-                  const pos = config.logoPosition || (config.logo.repeatBack ? 'both' : 'front');
-                  setCameraPreset(pos === 'back' ? 'talon' : 'frente');
-                  setLupaOpen(false);
-                  setMoveLogoOpen(true);
-                }}
-                className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 min-h-[40px] text-[11px] sm:text-xs font-bold rounded-2xl backdrop-blur-md transition-all shadow-md border bg-petrol-dark/85 text-white border-white/20 hover:bg-petrol-dark whitespace-nowrap"
-                aria-label="Mover y ajustar el tamaño del logo sobre el calcetín"
-              >
-                <Move className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-yarn-mustard flex-shrink-0" />
-                <span className="hidden sm:inline">Mover logo</span>
-                <span className="sm:hidden">Mover</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              data-testid="btn-open-lupa"
-              onClick={() => {
-                setCameraPreset('frente');
-                setMoveLogoOpen(false);
-                setLupaAnchor(computeLogoScreenAnchor());
-                setLupaOpen(true);
-              }}
-              className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 min-h-[40px] text-[11px] sm:text-xs font-bold rounded-2xl backdrop-blur-md transition-all shadow-md border bg-petrol-dark/80 text-white border-white/20 hover:bg-petrol-dark/95 whitespace-nowrap"
-              aria-label="Abrir la lupa para ver el tejido de cerca"
-            >
-              <ZoomIn className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-yarn-mustard flex-shrink-0" />
-              <span>Lupa</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (introAnimRef.current?.active) introAnimRef.current.active = false;
-                if (presetAnimRef.current?.active) presetAnimRef.current.active = false;
-                setAutoRotate(!autoRotate);
-                if (!autoRotate) setActivePreset(null);
-              }}
-              className={`flex items-center gap-1.5 px-2.5 sm:px-3 min-h-[40px] text-xs font-bold rounded-2xl backdrop-blur-md transition-all shadow-md border whitespace-nowrap ${
-                autoRotate
-                  ? 'bg-turquoise text-white border-turquoise shadow-glow'
-                  : 'bg-petrol-dark/80 text-white/95 border-white/20 hover:bg-petrol-dark/95'
-              }`}
-              aria-label={autoRotate ? 'Pausar giro continuo' : 'Activar giro continuo'}
-            >
-              <RotateCw className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${autoRotate ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">Girar</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Center 3D WebGL Canvas */}
-      <div
-        ref={mountRef}
-        className="w-full h-full cursor-grab active:cursor-grabbing relative"
-        aria-label="Visor 3D interactivo del calcetín sobre peana"
-      >
-        {isLoading && (
-          <div className="absolute inset-0 flex items-center justify-center bg-[#DCE5EE]/85 backdrop-blur-xs z-10">
-            <div className="flex items-center gap-2 text-petrol-dark font-semibold text-sm">
-              <Sparkles className="w-5 h-5 text-turquoise animate-pulse" />
-              <span>Cargando calcetín 3D...</span>
+      <div className="relative w-full h-[350px] sm:h-[450px] md:h-[500px]">
+        {/* Top-left Overlay: View Presets (sin tapar botones de acción en móvil) */}
+        {!lupaOpen && !isMoveLogoOpen && (
+          <div className="absolute top-2.5 sm:top-4 left-2.5 sm:left-4 z-20 pointer-events-auto">
+            <div className="flex items-center gap-0.5 sm:gap-1 bg-petrol-dark/80 backdrop-blur-md p-1 rounded-2xl shadow-md border border-white/20">
+              {(['frente', 'lado', 'talon'] as PresetKey[]).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  data-testid={`btn-preset-${key}`}
+                  onClick={() => setCameraPreset(key)}
+                  className={`px-2 sm:px-3 min-h-[36px] text-[11px] sm:text-xs font-bold rounded-xl transition-all capitalize whitespace-nowrap ${
+                    activePreset === key && !autoRotate
+                      ? 'bg-yarn-mustard text-petrol-dark shadow-xs'
+                      : 'text-white/90 hover:bg-white/10'
+                  }`}
+                >
+                  {key === 'talon' ? 'Talón' : key}
+                </button>
+              ))}
             </div>
           </div>
         )}
 
-        {loadError && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#DCE5EE]/95 backdrop-blur-sm z-30 p-6 text-center">
-            <div className="w-12 h-12 rounded-full bg-red-500/15 text-red-600 flex items-center justify-center mb-3">
-              <AlertCircle className="w-6 h-6" />
+        {/* Center 3D WebGL Canvas */}
+        <div
+          ref={mountRef}
+          className="w-full h-full cursor-grab active:cursor-grabbing relative"
+          aria-label="Visor 3D interactivo del calcetín sobre peana"
+        >
+          {isLoading && (
+            <div className="absolute inset-0 flex items-center justify-center bg-[#DCE5EE]/85 backdrop-blur-xs z-10">
+              <div className="flex items-center gap-2 text-petrol-dark font-semibold text-sm">
+                <Sparkles className="w-5 h-5 text-turquoise animate-pulse" />
+                <span>Cargando calcetín 3D...</span>
+              </div>
             </div>
-            <h4 className="text-base font-bold text-petrol-dark mb-1">Error al cargar el visor 3D</h4>
-            <p className="text-xs text-slate-600 mb-4 max-w-xs">{loadError}</p>
+          )}
+
+          {loadError && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#DCE5EE]/95 backdrop-blur-sm z-30 p-6 text-center">
+              <div className="w-12 h-12 rounded-full bg-red-500/15 text-red-600 flex items-center justify-center mb-3">
+                <AlertCircle className="w-6 h-6" />
+              </div>
+              <h4 className="text-base font-bold text-petrol-dark mb-1">Error al cargar el visor 3D</h4>
+              <p className="text-xs text-slate-600 mb-4 max-w-xs">{loadError}</p>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-petrol text-white text-xs font-semibold rounded-xl hover:bg-petrol-dark transition-colors shadow-xs"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Reintentar</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {lupaOpen && (
+          <InlineKnitLupa
+            grid={currentGrid}
+            config={config}
+            initialAnchor={lupaAnchor}
+            onClose={() => setLupaOpen(false)}
+          />
+        )}
+
+        {isMoveLogoOpen && canMoveLogo && !lupaOpen && (
+          <InlineLogoMoveOverlay
+            config={config}
+            onUpdateLogoTransform={onUpdateLogoTransform}
+            onChangeLogoPosition={onChangeLogoPosition}
+            onClose={() => setMoveLogoOpen(false)}
+          />
+        )}
+
+        {/* Bottom Overlay inside canvas: Reset Front View Button & Drag hint */}
+        {!lupaOpen && !isMoveLogoOpen && (
+          <div className="absolute bottom-3 sm:bottom-4 left-3 sm:left-4 right-3 sm:right-4 z-20 flex items-center justify-between gap-2 pointer-events-none">
             <button
               type="button"
-              onClick={() => window.location.reload()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 bg-petrol text-white text-xs font-semibold rounded-xl hover:bg-petrol-dark transition-colors shadow-xs"
+              data-testid="btn-reset-front"
+              onClick={() => setCameraPreset('frente')}
+              className="inline-flex items-center gap-2 px-4 min-h-[44px] rounded-2xl bg-petrol-dark/80 hover:bg-petrol-dark/95 backdrop-blur-md text-white text-xs font-bold shadow-md border border-white/20 pointer-events-auto transition-colors"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Reintentar</span>
+              <RefreshCw className="w-3.5 h-3.5 text-yarn-mustard flex-shrink-0" />
+              <span>Volver a verlo de frente</span>
             </button>
+
+            <div className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-petrol-dark/75 backdrop-blur-md text-white text-[11px] font-medium border border-white/15 shadow-sm">
+              <Eye className="w-3.5 h-3.5 text-yarn-mustard" />
+              <span>Arrastra para girar</span>
+            </div>
           </div>
         )}
       </div>
 
-      {lupaOpen && (
-        <InlineKnitLupa
-          grid={currentGrid}
-          config={config}
-          initialAnchor={lupaAnchor}
-          onClose={() => setLupaOpen(false)}
-        />
-      )}
-
-      {isMoveLogoOpen && canMoveLogo && !lupaOpen && (
-        <InlineLogoMoveOverlay
-          config={config}
-          onUpdateLogoTransform={onUpdateLogoTransform}
-          onChangeLogoPosition={onChangeLogoPosition}
-          onClose={() => setMoveLogoOpen(false)}
-        />
-      )}
-
-      {/* Bottom Overlay: Reset Front View Button & Drag hint */}
+      {/* Action Buttons (Mover, Lupa, Girar): debajo del calcetín en móvil (<640px) y arriba-derecha en escritorio */}
       {!lupaOpen && !isMoveLogoOpen && (
-        <div className="absolute bottom-3 sm:bottom-4 left-3 sm:left-4 right-3 sm:right-4 z-20 flex items-center justify-between gap-2 pointer-events-none">
+        <div
+          data-testid="viewer-actions-bar"
+          className="relative z-20 flex items-center justify-center gap-2 px-3 py-2 bg-petrol-dark/95 border-t border-white/15 sm:border-0 sm:bg-transparent sm:p-0 sm:absolute sm:top-4 sm:right-4 pointer-events-auto"
+        >
+          {canMoveLogo && (
+            <button
+              type="button"
+              data-testid="btn-move-logo"
+              onClick={() => {
+                const pos = config.logoPosition || (config.logo.repeatBack ? 'both' : 'front');
+                setCameraPreset(pos === 'back' ? 'talon' : 'frente');
+                setLupaOpen(false);
+                setMoveLogoOpen(true);
+              }}
+              className="flex items-center gap-1.5 px-3 sm:px-3.5 min-h-[40px] text-xs font-bold rounded-2xl backdrop-blur-md transition-all shadow-md border bg-petrol-dark/85 text-white border-white/20 hover:bg-petrol-dark whitespace-nowrap"
+              aria-label="Mover y ajustar el tamaño del logo sobre el calcetín"
+            >
+              <Move className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-yarn-mustard flex-shrink-0" />
+              <span className="hidden sm:inline">Mover logo</span>
+              <span className="sm:hidden">Mover</span>
+            </button>
+          )}
+
           <button
             type="button"
-            data-testid="btn-reset-front"
-            onClick={() => setCameraPreset('frente')}
-            className="inline-flex items-center gap-2 px-4 min-h-[44px] rounded-2xl bg-petrol-dark/80 hover:bg-petrol-dark/95 backdrop-blur-md text-white text-xs font-bold shadow-md border border-white/20 pointer-events-auto transition-colors"
+            data-testid="btn-open-lupa"
+            onClick={() => {
+              setCameraPreset('frente');
+              setMoveLogoOpen(false);
+              setLupaAnchor(computeLogoScreenAnchor());
+              setLupaOpen(true);
+            }}
+            className="flex items-center gap-1.5 px-3 sm:px-3.5 min-h-[40px] text-xs font-bold rounded-2xl backdrop-blur-md transition-all shadow-md border bg-petrol-dark/80 text-white border-white/20 hover:bg-petrol-dark/95 whitespace-nowrap"
+            aria-label="Abrir la lupa para ver el tejido de cerca"
           >
-            <RefreshCw className="w-3.5 h-3.5 text-yarn-mustard flex-shrink-0" />
-            <span>Volver a verlo de frente</span>
+            <ZoomIn className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-yarn-mustard flex-shrink-0" />
+            <span>Lupa</span>
           </button>
 
-          <div className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-petrol-dark/75 backdrop-blur-md text-white text-[11px] font-medium border border-white/15 shadow-sm">
-            <Eye className="w-3.5 h-3.5 text-yarn-mustard" />
-            <span>Arrastra para girar</span>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (introAnimRef.current?.active) introAnimRef.current.active = false;
+              if (presetAnimRef.current?.active) presetAnimRef.current.active = false;
+              setAutoRotate(!autoRotate);
+              if (!autoRotate) setActivePreset(null);
+            }}
+            className={`flex items-center gap-1.5 px-3 min-h-[40px] text-xs font-bold rounded-2xl backdrop-blur-md transition-all shadow-md border whitespace-nowrap ${
+              autoRotate
+                ? 'bg-turquoise text-white border-turquoise shadow-glow'
+                : 'bg-petrol-dark/80 text-white/95 border-white/20 hover:bg-petrol-dark/95'
+            }`}
+            aria-label={autoRotate ? 'Pausar giro continuo' : 'Activar giro continuo'}
+          >
+            <RotateCw className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${autoRotate ? 'animate-spin' : ''}`} />
+            <span>Girar</span>
+          </button>
         </div>
       )}
     </div>

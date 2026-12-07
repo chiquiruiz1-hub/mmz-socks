@@ -363,9 +363,9 @@ export const ConfiguratorSection: React.FC<ConfiguratorSectionProps> = ({
       staggered: true
     },
     pattern: {
-      type: 'none',
+      type: 'stripes',
       color: '#1F4D63',
-      stripesZone: 'all',
+      stripesZone: 'cuff',
       stripesThickness: 'medium',
       stripesCount: 3,
       dotsSize: 'medium',
@@ -504,7 +504,7 @@ export const ConfiguratorSection: React.FC<ConfiguratorSectionProps> = ({
           pattern: {
             ...prev.pattern!,
             type: 'stripes',
-            stripesZone: 'all',
+            stripesZone: 'cuff',
             stripesThickness: 'medium',
             stripesCount: 3,
             color: '#1F4D63'
@@ -1181,17 +1181,18 @@ export const ConfiguratorSection: React.FC<ConfiguratorSectionProps> = ({
 
                         {pat.type === 'stripes' && (
                           <div className="space-y-3">
-                            <div className="grid grid-cols-2 gap-2">
+                            <div className="grid grid-cols-3 gap-2">
                               {[
-                                { id: 'all' as StripesZone, label: 'Pierna y pie' },
-                                { id: 'leg' as StripesZone, label: 'Solo pierna' }
+                                { id: 'cuff' as StripesZone, label: 'Arriba (bajo el puño)' },
+                                { id: 'leg' as StripesZone, label: 'Toda la pierna' },
+                                { id: 'all' as StripesZone, label: 'Pierna y pie' }
                               ].map((z) => (
                                 <button
                                   key={z.id}
                                   type="button"
                                   onClick={() => updatePattern({ stripesZone: z.id })}
-                                  className={`min-h-[44px] px-2 rounded-xl font-bold border ${
-                                    pat.stripesZone === z.id || (z.id === 'all' && pat.stripesZone === 'cuff')
+                                  className={`min-h-[44px] px-2 rounded-xl font-bold border text-[11px] leading-tight ${
+                                    pat.stripesZone === z.id
                                       ? 'bg-turquoise text-white border-turquoise'
                                       : 'bg-white text-slate-700 border-slate-200'
                                   }`}
