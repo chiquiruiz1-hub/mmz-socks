@@ -2,26 +2,22 @@ import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { RotateCw, Eye, Sparkles, AlertCircle, RefreshCw, ZoomIn, X } from 'lucide-react';
-import { ExtendedSockConfig } from '../../utils/pricing';
+import { RotateCw, Eye, Sparkles, AlertCircle, RefreshCw, ZoomIn, X, Move, RotateCcw } from 'lucide-react';
+import { ExtendedSockConfig, LogoPosition } from '../../utils/pricing';
 import { DEFAULT_HEEL_TOE_COLOR } from '../../data/yarnPalette';
 import { buildKnitPixelGrid, KnitPixelGrid } from '../../utils/knitPixelEngine';
+import {
+  refineSockCuffLegSeam,
+  refineSockFootToeHeelSeams,
+  applyUnifiedSockBodyUvs,
+} from '../../utils/sockMeshSeams';
 import {
   renderGridToKnitCanvas,
   renderKnitMacroRegion,
   renderCuffRibbingOverlay,
-  renderFootKnitOverlay,
+  createKnitStitchNormalTexture,
+  createCuffRibNormalTexture,
 } from '../../utils/knitTextureRenderer';
-import {
-  computeCottonSheenParams,
-  createCuffRibPbrMaps,
-  createFootprintContactShadowTexture,
-  createJerseyKnitPbrMaps,
-  createStudioSoftboxEnvironment,
-  createTerryRizoPbrMaps,
-  getViewerQualityProfile,
-  ViewerQualityProfile,
-} from '../../utils/knitPbrTextures';
 
 interface SockViewer3DProps {
   config: ExtendedSockConfig;
@@ -30,6 +26,11 @@ interface SockViewer3DProps {
   onUseSampleLogo?: () => void;
   onGridReady?: (grid: KnitPixelGrid) => void;
   resetViewSignal?: number;
+  cameraFocusSignal?: { preset: 'frente' | 'lado' | 'talon'; seq: number } | null;
+  onUpdateLogoTransform?: (patch: { yPos?: number; rotation?: number; scale?: number }) => void;
+  onChangeLogoPosition?: (pos: LogoPosition) => void;
+  moveLogoOpen?: boolean;
+  onMoveLogoOpenChange?: (open: boolean) => void;
 }
 
 // Target center point of the sock & podium assembly (entero y ~24% más grande con margen libre arriba y abajo en 360-430px y escritorio)
@@ -49,80 +50,7 @@ const PRESETS = {
 type PresetKey = keyof typeof PRESETS;
 
 /**
- * Draw a pixelated Jacquard circle on a 2D context (for foot zone)
- */
-function drawPixelatedCircle(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  radius: number,
-  color: string,
-  pixelSize = 6
-) {
-  ctx.fillStyle = color;
-  const rSq = radius * radius;
-  const startX = Math.floor((cx - radius) / pixelSize) * pixelSize;
-  const endX = Math.ceil((cx + radius) / pixelSize) * pixelSize;
-  const startY = Math.floor((cy - radius) / pixelSize) * pixelSize;
-  const endY = Math.ceil((cy + radius) / pixelSize) * pixelSize;
-
-  for (let y = startY; y <= endY; y += pixelSize) {
-    for (let x = startX; x <= endX; x += pixelSize) {
-      const dx = x + pixelSize / 2 - cx;
-      const dy = y + pixelSize / 2 - cy;
-      if (dx * dx + dy * dy <= rSq) {
-        ctx.fillRect(x, y, pixelSize, pixelSize);
-      }
-    }
-  }
-}
-
-/**
- * Draw horizontal Jacquard stripes knitted into the cuff with stitch-interlocked soft edges
- * (evita efecto pegatina y evita dientes de sierra / muaré en pantallas HiDPI).
- */
-function drawJacquardStripes(
-  ctx: CanvasRenderingContext2D,
-  count: number,
-  thickness: 'thin' | 'medium' | 'thick',
-  stripeColor: string,
-  vStart = 0.10,
-  vEnd = 0.90,
-  canvasW = 1024,
-  canvasH = 1024,
-  needles = 168
-) {
-  const safeCount = Math.max(2, Math.min(6, count));
-  const span = vEnd - vStart;
-  const step = span / safeCount;
-  const ratio = thickness === 'thin' ? 0.28 : thickness === 'medium' ? 0.46 : 0.64;
-  const bandH = step * ratio;
-  const stitchW = canvasW / needles;
-
-  for (let i = 0; i < safeCount; i++) {
-    const centerV = vStart + step * (i + 0.5);
-    const yTop = Math.round((centerV - bandH / 2) * canvasH);
-    const hPx = Math.max(6, Math.round(bandH * canvasH));
-
-    ctx.fillStyle = stripeColor;
-    ctx.fillRect(0, yTop, canvasW, hPx);
-
-    // Entrelazado suave por columna de aguja en borde superior/inferior (aspecto tejido, no pegatina)
-    ctx.save();
-    ctx.globalAlpha = 0.46;
-    const interlockH = Math.max(1.5, canvasH / 420);
-    for (let col = 0; col < needles; col++) {
-      const sx = col * stitchW;
-      const offset = (col & 1) === 0 ? 0 : interlockH * 0.55;
-      ctx.fillRect(sx, yTop - interlockH + offset, stitchW * 0.72, interlockH);
-      ctx.fillRect(sx, yTop + hPx - offset, stitchW * 0.72, interlockH);
-    }
-    ctx.restore();
-  }
-}
-
-/**
- * Light studio gradient backdrop texture (contraste limpio para blanco, negro y colores vivos, preservado en capturas PDF/PNG)
+ * Light studio gradient backdrop texture (contrast for white, black and colored socks, and preserved in PDF/PNG snapshots)
  */
 function createStudioBackgroundTexture(): THREE.CanvasTexture | null {
   const canvas = document.createElement('canvas');
@@ -131,19 +59,19 @@ function createStudioBackgroundTexture(): THREE.CanvasTexture | null {
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
-  // Fondo neutro de estudio fotográfico: suficientemente suave para realzar el blanco puro y claro para perfilar el negro
+  // Base vertical suave gris-azulado claro a gris medio
   const vGrad = ctx.createLinearGradient(0, 0, 0, 512);
-  vGrad.addColorStop(0.0, '#C7D3DF');
-  vGrad.addColorStop(0.52, '#D5DFE9');
-  vGrad.addColorStop(1.0, '#B2C0CE');
+  vGrad.addColorStop(0.0, '#D2DCE6');
+  vGrad.addColorStop(0.55, '#DCE5EE');
+  vGrad.addColorStop(1.0, '#B9C6D3');
   ctx.fillStyle = vGrad;
   ctx.fillRect(0, 0, 512, 512);
 
-  // Halo suave de foco de estudio detrás del calcetín
-  const rGrad = ctx.createRadialGradient(256, 224, 24, 256, 232, 265);
-  rGrad.addColorStop(0.0, 'rgba(241, 246, 251, 0.68)');
-  rGrad.addColorStop(0.58, 'rgba(226, 235, 244, 0.24)');
-  rGrad.addColorStop(1.0, 'rgba(178, 192, 206, 0.0)');
+  // Halo sutil de foco de estudio detrás del calcetín
+  const rGrad = ctx.createRadialGradient(256, 224, 28, 256, 232, 260);
+  rGrad.addColorStop(0.0, 'rgba(244, 248, 252, 0.72)');
+  rGrad.addColorStop(0.6, 'rgba(232, 240, 247, 0.25)');
+  rGrad.addColorStop(1.0, 'rgba(185, 198, 211, 0.0)');
   ctx.fillStyle = rGrad;
   ctx.fillRect(0, 0, 512, 512);
 
@@ -154,362 +82,27 @@ function createStudioBackgroundTexture(): THREE.CanvasTexture | null {
 }
 
 /**
- * Ajusta el color visual de talón/puntera para que el negro absoluto (#040404)
- * tenga un mínimo reflectante de algodón real (~#15181E) y muestre punto bajo luz de estudio,
- * sin alterar nunca la configuración ni el archivo BMP.
+ * Soft radial contact shadow texture placed on top of the studio podium
  */
-function getRealisticDisplayColor(hex: string): THREE.Color {
-  const col = new THREE.Color(hex || '#FFFFFF');
-  const luma = 0.2126 * col.r + 0.7152 * col.g + 0.0722 * col.b;
-  if (luma < 0.014) {
-    // Algodón negro real refleja ~3-4 % de luz (evita silueta negra plana sin relieve)
-    col.lerp(new THREE.Color(0x181c22), 0.72);
-  }
-  return col;
-}
+function createContactShadowTexture(): THREE.CanvasTexture | null {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
 
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
-}
+  ctx.clearRect(0, 0, 256, 256);
+  const grad = ctx.createRadialGradient(128, 128, 12, 128, 128, 122);
+  grad.addColorStop(0, 'rgba(15, 35, 50, 0.30)');
+  grad.addColorStop(0.5, 'rgba(15, 35, 50, 0.12)');
+  grad.addColorStop(1, 'rgba(15, 35, 50, 0.0)');
 
-/**
- * Corrige la muesca/mordisco que trae la malla original del puño (calcetin-mmz.glb)
- * en el borde superior (y > 0.935, visible sobre todo en vista Lado por el lado izquierdo).
- * Mide el contorno radial sano en 360° justo debajo (y en [0.915, 0.942]) y reconstruye
- * suavemente el borde elástico superior sin agujeros ni escalones, recalculando normales.
- * Talón, puntera, pie y caña quedan 100 % intactos.
- */
-function repairCuffTopRim(geometry: THREE.BufferGeometry): void {
-  const posAttr = geometry.attributes.position;
-  if (!posAttr) return;
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 256);
 
-  // 1) Centro horizontal del puño en la banda sana [0.91, 0.94]
-  let cx = 0;
-  let cz = 0;
-  let cn = 0;
-  for (let i = 0; i < posAttr.count; i++) {
-    const y = posAttr.getY(i);
-    if (y >= 0.91 && y <= 0.94) {
-      cx += posAttr.getX(i);
-      cz += posAttr.getZ(i);
-      cn++;
-    }
-  }
-  if (cn < 10) return;
-  cx /= cn;
-  cz /= cn;
-
-  // 2) Perfil radial exterior de referencia en 36 sectores angulares (360°), suavizado circularmente
-  const bins = 36;
-  const refR = new Float32Array(bins);
-  for (let i = 0; i < posAttr.count; i++) {
-    const y = posAttr.getY(i);
-    if (y < 0.915 || y > 0.942) continue;
-    const dx = posAttr.getX(i) - cx;
-    const dz = posAttr.getZ(i) - cz;
-    const r = Math.hypot(dx, dz);
-    const b = ((Math.floor(((Math.atan2(dz, dx) + Math.PI) / (2 * Math.PI)) * bins) % bins) + bins) % bins;
-    if (r > refR[b]) refR[b] = r;
-  }
-  for (let pass = 0; pass < 3; pass++) {
-    const tmp = new Float32Array(bins);
-    for (let b = 0; b < bins; b++) {
-      tmp[b] = 0.25 * refR[(b - 1 + bins) % bins] + 0.5 * refR[b] + 0.25 * refR[(b + 1) % bins];
-    }
-    refR.set(tmp);
-  }
-
-  // 3) Perfil radial real por altura en la franja superior y > 0.935
-  const yStart = 0.935;
-  const yEnd = 1.001;
-  const slices = 13;
-  const sliceStep = (yEnd - yStart) / slices;
-  const sliceR: Float32Array[] = Array.from({ length: slices }, () => new Float32Array(bins));
-
-  for (let i = 0; i < posAttr.count; i++) {
-    const y = posAttr.getY(i);
-    if (y <= yStart) continue;
-    const s = Math.max(0, Math.min(slices - 1, Math.floor((y - yStart) / sliceStep)));
-    const dx = posAttr.getX(i) - cx;
-    const dz = posAttr.getZ(i) - cz;
-    const r = Math.hypot(dx, dz);
-    const b = ((Math.floor(((Math.atan2(dz, dx) + Math.PI) / (2 * Math.PI)) * bins) % bins) + bins) % bins;
-    if (r > sliceR[s][b]) sliceR[s][b] = r;
-  }
-
-  for (let s = 0; s < slices; s++) {
-    for (let b = 0; b < bins; b++) {
-      if (sliceR[s][b] === 0) {
-        sliceR[s][b] = s > 0 ? sliceR[s - 1][b] : refR[b];
-      }
-    }
-    // Suavizado angular ligero de la banda para evitar picos
-    const tmp = new Float32Array(bins);
-    for (let b = 0; b < bins; b++) {
-      tmp[b] = 0.2 * sliceR[s][(b - 1 + bins) % bins] + 0.6 * sliceR[s][b] + 0.2 * sliceR[s][(b + 1) % bins];
-    }
-    sliceR[s].set(tmp);
-  }
-
-  // 4) Reconstruir radialmente el contorno superior (360°) manteniendo cerrada y lisa la tapa superior
-  for (let i = 0; i < posAttr.count; i++) {
-    const y = posAttr.getY(i);
-    if (y <= yStart) continue;
-
-    const dx = posAttr.getX(i) - cx;
-    const dz = posAttr.getZ(i) - cz;
-    const r = Math.hypot(dx, dz);
-    if (r < 1e-4) continue;
-
-    const angF = ((Math.atan2(dz, dx) + Math.PI) / (2 * Math.PI)) * bins;
-    const b0 = ((Math.floor(angF) % bins) + bins) % bins;
-    const b1 = (b0 + 1) % bins;
-    const bf = angF - Math.floor(angF);
-
-    const rRef = refR[b0] * (1 - bf) + refR[b1] * bf;
-    const tY = Math.max(0, Math.min(1, (y - yStart) / (1.0 - yStart)));
-    const sf = tY * (slices - 1);
-    const s0 = Math.floor(sf);
-    const s1 = Math.min(slices - 1, s0 + 1);
-    const sFrac = sf - s0;
-
-    const rAct0 = sliceR[s0][b0] * (1 - bf) + sliceR[s0][b1] * bf;
-    const rAct1 = sliceR[s1][b0] * (1 - bf) + sliceR[s1][b1] * bf;
-    const rAct = Math.max(0.05, rAct0 * (1 - sFrac) + rAct1 * sFrac);
-
-    // Remate elástico natural con bisel suave de ~3 % en el borde superior
-    const bevel = 1.0 - 0.03 * smoothstep(0.75, 1.0, tY);
-    const rTarget = rRef * bevel;
-    const blend = smoothstep(0.0, 0.20, tY);
-    const scale = 1.0 + (rTarget / rAct - 1.0) * blend;
-
-    posAttr.setX(i, cx + dx * scale);
-    posAttr.setZ(i, cz + dz * scale);
-  }
-
-  posAttr.needsUpdate = true;
-  geometry.computeVertexNormals();
-}
-
-interface SmoothSeamContour {
-  center: THREE.Vector3;
-  n: THREE.Vector3;
-  u: THREE.Vector3;
-  v: THREE.Vector3;
-  coeffs: number[];
-  maxR: number;
-}
-
-function solveSmallLinearSystem(A: number[][], b: number[]): number[] {
-  const n = b.length;
-  const M = A.map((row, i) => [...row, b[i]]);
-  for (let i = 0; i < n; i++) {
-    let maxR = i;
-    for (let r = i + 1; r < n; r++) {
-      if (Math.abs(M[r][i]) > Math.abs(M[maxR][i])) maxR = r;
-    }
-    [M[i], M[maxR]] = [M[maxR], M[i]];
-    const piv = M[i][i];
-    if (Math.abs(piv) < 1e-12) continue;
-    for (let j = i; j <= n; j++) M[i][j] /= piv;
-    for (let r = 0; r < n; r++) {
-      if (r === i) continue;
-      const f = M[r][i];
-      for (let j = i; j <= n; j++) M[r][j] -= f * M[i][j];
-    }
-  }
-  return M.map((row) => row[n]);
-}
-
-function computeSymEigen3x3(
-  xx: number,
-  xy: number,
-  xz: number,
-  yy: number,
-  yz: number,
-  zz: number
-): Array<{ val: number; vec: THREE.Vector3 }> {
-  const A = [
-    [xx, xy, xz],
-    [xy, yy, yz],
-    [xz, yz, zz],
-  ];
-  const V = [
-    [1, 0, 0],
-    [0, 1, 0],
-    [0, 0, 1],
-  ];
-  for (let iter = 0; iter < 40; iter++) {
-    let p = 0;
-    let q = 1;
-    let mx = Math.abs(A[0][1]);
-    if (Math.abs(A[0][2]) > mx) {
-      p = 0;
-      q = 2;
-      mx = Math.abs(A[0][2]);
-    }
-    if (Math.abs(A[1][2]) > mx) {
-      p = 1;
-      q = 2;
-      mx = Math.abs(A[1][2]);
-    }
-    if (mx < 1e-12) break;
-    const phi = 0.5 * Math.atan2(2 * A[p][q], A[q][q] - A[p][p]);
-    const c = Math.cos(phi);
-    const s = Math.sin(phi);
-    const app = A[p][p];
-    const aqq = A[q][q];
-    const apq = A[p][q];
-    A[p][p] = c * c * app - 2 * s * c * apq + s * s * aqq;
-    A[q][q] = s * s * app + 2 * s * c * apq + c * c * aqq;
-    A[p][q] = 0;
-    A[q][p] = 0;
-    for (let r = 0; r < 3; r++) {
-      if (r !== p && r !== q) {
-        const arp = A[r][p];
-        const arq = A[r][q];
-        A[r][p] = A[p][r] = c * arp - s * arq;
-        A[r][q] = A[q][r] = s * arp + c * arq;
-      }
-      const vrp = V[r][p];
-      const vrq = V[r][q];
-      V[r][p] = c * vrp - s * vrq;
-      V[r][q] = s * vrp + c * vrq;
-    }
-  }
-  return [0, 1, 2]
-    .map((k) => ({
-      val: A[k][k],
-      vec: new THREE.Vector3(V[0][k], V[1][k], V[2][k]).normalize(),
-    }))
-    .sort((a, b) => a.val - b.val);
-}
-
-/**
- * Ajusta una curva suave (plano exacto o armónicos de Fourier de orden 3) al contorno compartido
- * entre el pie y el talón/puntera del GLB sin mover ningún vértice ni cambiar forma o medidas.
- * Así el shader dibuja una unión tejida limpia por píxel en lugar de los triángulos dentados de la malla.
- */
-function fitSmoothSeamContour(
-  partPos: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
-  footVertKeys: Set<string>,
-  order: 0 | 3
-): SmoothSeamContour | null {
-  const key3 = (x: number, y: number, z: number) =>
-    `${Math.round(x * 2000)}_${Math.round(y * 2000)}_${Math.round(z * 2000)}`;
-
-  const seen = new Set<string>();
-  const pts: Array<[number, number, number]> = [];
-  let cx = 0;
-  let cy = 0;
-  let cz = 0;
-
-  for (let i = 0; i < partPos.count; i++) {
-    const x = partPos.getX(i);
-    const y = partPos.getY(i);
-    const z = partPos.getZ(i);
-    cx += x;
-    cy += y;
-    cz += z;
-    const k = key3(x, y, z);
-    if (footVertKeys.has(k) && !seen.has(k)) {
-      seen.add(k);
-      pts.push([x, y, z]);
-    }
-  }
-  if (pts.length < 12 || partPos.count === 0) return null;
-
-  cx /= partPos.count;
-  cy /= partPos.count;
-  cz /= partPos.count;
-
-  let bx = 0;
-  let by = 0;
-  let bz = 0;
-  for (const p of pts) {
-    bx += p[0];
-    by += p[1];
-    bz += p[2];
-  }
-  bx /= pts.length;
-  by /= pts.length;
-  bz /= pts.length;
-
-  let xx = 0;
-  let xy = 0;
-  let xz = 0;
-  let yy = 0;
-  let yz = 0;
-  let zz = 0;
-  for (const p of pts) {
-    const dx = p[0] - bx;
-    const dy = p[1] - by;
-    const dz = p[2] - bz;
-    xx += dx * dx;
-    xy += dx * dy;
-    xz += dx * dz;
-    yy += dy * dy;
-    yz += dy * dz;
-    zz += dz * dz;
-  }
-
-  const eigs = computeSymEigen3x3(xx, xy, xz, yy, yz, zz);
-  const n = eigs[0].vec.clone();
-  if ((cx - bx) * n.x + (cy - by) * n.y + (cz - bz) * n.z < 0) {
-    n.negate();
-  }
-  const u = eigs[2].vec.clone();
-  const v = eigs[1].vec.clone();
-
-  const K = 1 + 2 * order;
-  const coeffs = new Array<number>(K).fill(0);
-
-  if (order > 0) {
-    const ATA = Array.from({ length: K }, () => new Array<number>(K).fill(0));
-    const ATb = new Array<number>(K).fill(0);
-    for (const p of pts) {
-      const dx = p[0] - bx;
-      const dy = p[1] - by;
-      const dz = p[2] - bz;
-      const pu = dx * u.x + dy * u.y + dz * u.z;
-      const pv = dx * v.x + dy * v.y + dz * v.z;
-      const pn = dx * n.x + dy * n.y + dz * n.z;
-      const ang = Math.atan2(pv, pu);
-      const phi = [
-        1,
-        Math.cos(ang),
-        Math.sin(ang),
-        Math.cos(2 * ang),
-        Math.sin(2 * ang),
-        Math.cos(3 * ang),
-        Math.sin(3 * ang),
-      ];
-      for (let i = 0; i < K; i++) {
-        ATb[i] += phi[i] * pn;
-        for (let j = 0; j < K; j++) {
-          ATA[i][j] += phi[i] * phi[j];
-        }
-      }
-    }
-    const solved = solveSmallLinearSystem(ATA, ATb);
-    for (let i = 0; i < K; i++) coeffs[i] = solved[i];
-  }
-
-  let maxPartR = 0;
-  for (let i = 0; i < partPos.count; i++) {
-    const r = Math.hypot(partPos.getX(i) - bx, partPos.getY(i) - by, partPos.getZ(i) - bz);
-    if (r > maxPartR) maxPartR = r;
-  }
-
-  return {
-    center: new THREE.Vector3(bx, by, bz),
-    n,
-    u,
-    v,
-    coeffs,
-    maxR: maxPartR + 0.055,
-  };
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.needsUpdate = true;
+  return texture;
 }
 
 // ---------------------------------------------------------------------------
@@ -585,20 +178,19 @@ const InlineKnitLupa: React.FC<InlineKnitLupaProps> = ({
     const focusCol = baseCol + (pos.x - anchor.x) * panCols;
     const focusRow = baseRow + (pos.y - anchor.y) * panRows;
 
-    // En x2 usamos la textura V-stitch cacheada en alta resolución (8 px/puntada) con downscale
-    // progresivo anti-muaré (<2 ms, sin cuadraditos ni rejilla).
-    // En x4, x6 y x8 renderizamos macro vectorial puro de lazadas en V con torsión de fibras.
-    if (zoom === 2) {
+    // Para x2 y x4 (muchas puntadas visibles), recortamos desde la textura V-stitch cacheada (<1 ms, 0 bloqueos).
+    // Para x6 y x8 (pocas puntadas visibles), renderizamos macro vectorial con torsión de fibras (<10 ms).
+    if (zoom <= 4) {
       if (knitCacheRef.current.grid !== grid || !knitCacheRef.current.canvas) {
         const cache = document.createElement('canvas');
-        renderGridToKnitCanvas(grid, cache, false, 8, config.legColor);
+        renderGridToKnitCanvas(grid, cache, false);
         knitCacheRef.current = { grid, canvas: cache };
       }
       const src = knitCacheRef.current.canvas;
       if (src) {
         const scaleX = src.width / grid.width;
         const scaleY = src.height / grid.height;
-        const visibleRows = visibleCols * 0.88;
+        const visibleRows = visibleCols * 0.92;
         const sw = visibleCols * scaleX;
         const sh = visibleRows * scaleY;
         const sxRaw = (focusCol - visibleCols / 2) * scaleX;
@@ -606,72 +198,24 @@ const InlineKnitLupa: React.FC<InlineKnitLupaProps> = ({
 
         // Wrap cilíndrico horizontal (la caña es un tubo continuo)
         const sx = ((sxRaw % src.width) + src.width) % src.width;
+        ctx.clearRect(0, 0, backing, backing);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
 
-        // Paso intermedio cuando reducimos más de 1.5x para eliminar cualquier efecto muaré
-        const drawRegion = (targetCtx: CanvasRenderingContext2D, destW: number, destH: number) => {
-          targetCtx.clearRect(0, 0, destW, destH);
-          targetCtx.imageSmoothingEnabled = true;
-          targetCtx.imageSmoothingQuality = 'high';
-          if (sx + sw <= src.width) {
-            targetCtx.drawImage(src, sx, sy, sw, sh, 0, 0, destW, destH);
-          } else {
-            const firstW = src.width - sx;
-            const secondW = sw - firstW;
-            const firstDestW = (firstW / sw) * destW;
-            targetCtx.drawImage(src, sx, sy, firstW, sh, 0, 0, firstDestW, destH);
-            targetCtx.drawImage(src, 0, sy, secondW, sh, firstDestW, 0, destW - firstDestW, destH);
-          }
-        };
-
-        if (sw > backing * 1.45) {
-          const midSize = Math.round(backing * 1.45);
-          const midCanvas = document.createElement('canvas');
-          midCanvas.width = midSize;
-          midCanvas.height = midSize;
-          const midCtx = midCanvas.getContext('2d');
-          if (midCtx) {
-            drawRegion(midCtx, midSize, midSize);
-            ctx.clearRect(0, 0, backing, backing);
-            ctx.imageSmoothingEnabled = true;
-            ctx.imageSmoothingQuality = 'high';
-            ctx.drawImage(midCanvas, 0, 0, midSize, midSize, 0, 0, backing, backing);
-          } else {
-            drawRegion(ctx, backing, backing);
-          }
+        if (sx + sw <= src.width) {
+          ctx.drawImage(src, sx, sy, sw, sh, 0, 0, backing, backing);
         } else {
-          drawRegion(ctx, backing, backing);
+          const firstW = src.width - sx;
+          const secondW = sw - firstW;
+          const firstDestW = (firstW / sw) * backing;
+          ctx.drawImage(src, sx, sy, firstW, sh, 0, 0, firstDestW, backing);
+          ctx.drawImage(src, 0, sy, secondW, sh, firstDestW, 0, backing - firstDestW, backing);
         }
-
-        // Borde óptico sutil de lente de aumento
-        const rimGrad = ctx.createRadialGradient(
-          backing * 0.5,
-          backing * 0.5,
-          backing * 0.42,
-          backing * 0.5,
-          backing * 0.5,
-          backing * 0.5
-        );
-        rimGrad.addColorStop(0, 'rgba(0,0,0,0)');
-        rimGrad.addColorStop(1, 'rgba(15, 28, 42, 0.16)');
-        ctx.fillStyle = rimGrad;
-        ctx.fillRect(0, 0, backing, backing);
         return;
       }
     }
 
     renderKnitMacroRegion(grid, ctx, backing, backing, focusCol, focusRow, visibleCols, false);
-    const rimGrad = ctx.createRadialGradient(
-      backing * 0.5,
-      backing * 0.5,
-      backing * 0.43,
-      backing * 0.5,
-      backing * 0.5,
-      backing * 0.5
-    );
-    rimGrad.addColorStop(0, 'rgba(0,0,0,0)');
-    rimGrad.addColorStop(1, 'rgba(15, 28, 42, 0.14)');
-    ctx.fillStyle = rimGrad;
-    ctx.fillRect(0, 0, backing, backing);
   }, [grid, config.logo.rotation, side, zoom, pos, anchor, lensSize, isMobile]);
 
   // Throttle por requestAnimationFrame para 0 bloqueos al arrastrar la lupa
@@ -793,6 +337,209 @@ const InlineKnitLupa: React.FC<InlineKnitLupaProps> = ({
   );
 };
 
+// ---------------------------------------------------------------------------
+// Modo interactivo DENTRO del visor 3D para mover, escalar (pinch / +/- / rueda)
+// y alternar Delante/Detrás directamente sobre el calcetín con el dedo o ratón.
+// ---------------------------------------------------------------------------
+interface InlineLogoMoveOverlayProps {
+  config: ExtendedSockConfig;
+  onUpdateLogoTransform?: (patch: { yPos?: number; rotation?: number; scale?: number }) => void;
+  onChangeLogoPosition?: (pos: LogoPosition) => void;
+  onClose: () => void;
+}
+
+const InlineLogoMoveOverlay: React.FC<InlineLogoMoveOverlayProps> = ({
+  config,
+  onUpdateLogoTransform,
+  onChangeLogoPosition,
+  onClose,
+}) => {
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const dragRef = useRef<{
+    startX: number;
+    startY: number;
+    startYPos: number;
+    startRot: number;
+  } | null>(null);
+  const pinchRef = useRef<{
+    startDist: number;
+    startScale: number;
+  } | null>(null);
+
+  const clampYPos = (v: number) => Math.max(0.05, Math.min(0.95, Math.round(v * 100) / 100));
+  const clampRot = (v: number) => Math.max(-90, Math.min(90, Math.round(v)));
+  const clampScale = (v: number) => Math.max(0.4, Math.min(1.5, Math.round(v * 20) / 20));
+
+  const getPinchDistance = (pts: { x: number; y: number }[]) => {
+    if (pts.length < 2) return 0;
+    const dx = pts[0].x - pts[1].x;
+    const dy = pts[0].y - pts[1].y;
+    return Math.sqrt(dx * dx + dy * dy);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    const pts = Array.from(pointersRef.current.values());
+    if (pts.length === 1) {
+      dragRef.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        startYPos: config.logo.yPos ?? 0.45,
+        startRot: config.logo.rotation ?? 0,
+      };
+      pinchRef.current = null;
+    } else if (pts.length >= 2) {
+      dragRef.current = null;
+      pinchRef.current = {
+        startDist: Math.max(10, getPinchDistance(pts)),
+        startScale: config.logo.scale ?? 1.15,
+      };
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!pointersRef.current.has(e.pointerId)) return;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const pts = Array.from(pointersRef.current.values());
+
+    if (pts.length >= 2 && pinchRef.current) {
+      const dist = getPinchDistance(pts);
+      const ratio = dist / pinchRef.current.startDist;
+      onUpdateLogoTransform?.({
+        scale: clampScale(pinchRef.current.startScale * ratio),
+      });
+      return;
+    }
+
+    if (pts.length === 1 && dragRef.current) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const w = Math.max(160, rect.width);
+      const h = Math.max(160, rect.height);
+      const dx = e.clientX - dragRef.current.startX;
+      const dy = e.clientY - dragRef.current.startY;
+
+      onUpdateLogoTransform?.({
+        rotation: clampRot(dragRef.current.startRot + (dx / w) * 180),
+        yPos: clampYPos(dragRef.current.startYPos + (dy / h) * 1.15),
+      });
+    }
+  };
+
+  const handlePointerUpOrCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointersRef.current.delete(e.pointerId);
+    const pts = Array.from(pointersRef.current.values());
+    if (pts.length === 1) {
+      pinchRef.current = null;
+      dragRef.current = {
+        startX: pts[0].x,
+        startY: pts[0].y,
+        startYPos: config.logo.yPos ?? 0.45,
+        startRot: config.logo.rotation ?? 0,
+      };
+    } else if (pts.length === 0) {
+      dragRef.current = null;
+      pinchRef.current = null;
+    }
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.05 : -0.05;
+    onUpdateLogoTransform?.({
+      scale: clampScale((config.logo.scale ?? 1.15) + delta),
+    });
+  };
+
+  const logoPos = config.logoPosition || (config.logo.repeatBack ? 'both' : 'front');
+
+  return (
+    <div
+      data-testid="logo-move-overlay"
+      className="absolute inset-0 z-30 select-none touch-none cursor-grab active:cursor-grabbing bg-petrol-dark/10"
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUpOrCancel}
+      onPointerCancel={handlePointerUpOrCancel}
+      onWheel={handleWheel}
+    >
+      {/* Barra superior del modo mover logo */}
+      <div className="absolute top-2.5 sm:top-3 left-2.5 sm:left-3 right-2.5 sm:right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-auto">
+        <div className="flex flex-wrap items-center gap-1 bg-petrol-dark/90 backdrop-blur-md p-1 rounded-2xl border border-white/20 shadow-lg">
+          <button
+            type="button"
+            data-testid="move-overlay-scale-minus"
+            onClick={() =>
+              onUpdateLogoTransform?.({ scale: clampScale((config.logo.scale ?? 1.15) - 0.1) })
+            }
+            className="min-w-[40px] min-h-[40px] px-2.5 rounded-xl text-sm font-extrabold text-white hover:bg-white/15"
+            aria-label="Hacer logo más pequeño"
+          >
+            −
+          </button>
+          <span className="px-1.5 text-[11px] font-bold text-yarn-mustard">
+            {Math.round((config.logo.scale ?? 1.15) * 100)}%
+          </span>
+          <button
+            type="button"
+            data-testid="move-overlay-scale-plus"
+            onClick={() =>
+              onUpdateLogoTransform?.({ scale: clampScale((config.logo.scale ?? 1.15) + 0.1) })
+            }
+            className="min-w-[40px] min-h-[40px] px-2.5 rounded-xl text-sm font-extrabold text-white hover:bg-white/15"
+            aria-label="Hacer logo más grande"
+          >
+            +
+          </button>
+
+          {onChangeLogoPosition && (
+            <button
+              type="button"
+              data-testid="move-overlay-pos-toggle"
+              onClick={() =>
+                onChangeLogoPosition(
+                  logoPos === 'front' ? 'back' : logoPos === 'back' ? 'both' : 'front'
+                )
+              }
+              className="min-h-[40px] px-2.5 rounded-xl text-[11px] font-bold text-white/95 hover:bg-white/15 border-l border-white/15"
+            >
+              {logoPos === 'front' ? 'Delante' : logoPos === 'back' ? 'Detrás' : 'Ambos'}
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="move-overlay-center"
+            onClick={() => onUpdateLogoTransform?.({ yPos: 0.45, rotation: 0, scale: 1.15 })}
+            className="min-h-[40px] px-2.5 rounded-xl text-[11px] font-bold text-white/90 hover:bg-white/15 inline-flex items-center gap-1 border-l border-white/15"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Centrar</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          data-testid="btn-close-move-logo"
+          onClick={onClose}
+          className="inline-flex items-center gap-1.5 px-4 min-h-[44px] rounded-2xl bg-yarn-mustard hover:bg-white text-petrol-dark text-xs font-extrabold border border-white/25 shadow-lg transition-colors"
+        >
+          <span>Listo</span>
+        </button>
+      </div>
+
+      {/* Indicación corta en la base del visor */}
+      <div className="absolute bottom-3 left-3 right-3 flex justify-center pointer-events-none">
+        <span className="px-3 py-1.5 rounded-full bg-petrol-dark/90 backdrop-blur-md border border-white/15 text-[11px] text-white font-medium shadow-md text-center">
+          Arrastra para mover el logo · Pellizca o usa +/- para el tamaño
+        </span>
+      </div>
+    </div>
+  );
+};
+
 export const SockViewer3D: React.FC<SockViewer3DProps> = ({
   config,
   onSnapshotReady,
@@ -800,6 +547,11 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
   onUseSampleLogo: _onUseSampleLogo,
   onGridReady,
   resetViewSignal,
+  cameraFocusSignal,
+  onUpdateLogoTransform,
+  onChangeLogoPosition,
+  moveLogoOpen,
+  onMoveLogoOpenChange,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -808,50 +560,23 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
   const sceneRef = useRef<THREE.Scene | null>(null);
 
   const materialsRef = useRef<{
-    cuff: THREE.MeshPhysicalMaterial;
-    leg: THREE.MeshPhysicalMaterial;
-    heel: THREE.MeshPhysicalMaterial;
-    foot: THREE.MeshPhysicalMaterial;
-    toe: THREE.MeshPhysicalMaterial;
+    cuff: THREE.MeshStandardMaterial;
+    leg: THREE.MeshStandardMaterial;
+    heel: THREE.MeshStandardMaterial;
+    toe: THREE.MeshStandardMaterial;
   } | null>(null);
 
-  const seamUniformsRef = useRef<{
-    uSeamEnabled: { value: number };
-    uHeelCenter: { value: THREE.Vector3 };
-    uHeelN: { value: THREE.Vector3 };
-    uHeelU: { value: THREE.Vector3 };
-    uHeelV: { value: THREE.Vector3 };
-    uHeelH0: { value: THREE.Vector4 };
-    uHeelH1: { value: THREE.Vector4 };
-    uToeCenter: { value: THREE.Vector3 };
-    uToeN: { value: THREE.Vector3 };
-    uToeU: { value: THREE.Vector3 };
-    uToeV: { value: THREE.Vector3 };
-    uToeMaxR: { value: number };
-    uFootUvBounds: { value: THREE.Vector4 };
-    uFootMap: { value: THREE.Texture | null };
-    uHeelToeColor: { value: THREE.Color };
-    uHeelToeSheenColor: { value: THREE.Color };
-    uHeelToeSheenRoughness: { value: number };
-    uFootSheenColor: { value: THREE.Color };
-    uFootSheenRoughness: { value: number };
-  } | null>(null);
-
-  const qualityProfileRef = useRef<ViewerQualityProfile | null>(null);
   const normalMapLegRef = useRef<THREE.CanvasTexture | null>(null);
-  const roughMapLegRef = useRef<THREE.CanvasTexture | null>(null);
-  const cuffRibNormalRef = useRef<THREE.CanvasTexture | null>(null);
-  const cuffRibRoughRef = useRef<THREE.CanvasTexture | null>(null);
 
   const cuffCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const cuffTextureRef = useRef<THREE.CanvasTexture | null>(null);
   const legCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const legTextureRef = useRef<THREE.CanvasTexture | null>(null);
-  const footCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const footTextureRef = useRef<THREE.CanvasTexture | null>(null);
 
   const logoImageRef = useRef<HTMLImageElement | null>(null);
+  const fullDesignImageRef = useRef<HTMLImageElement | null>(null);
   const [logoVersion, setLogoVersion] = useState(0);
+  const [fullDesignVersion, setFullDesignVersion] = useState(0);
   const [currentGrid, setCurrentGrid] = useState<KnitPixelGrid | null>(null);
 
   const [isLoading, setIsLoading] = useState(true);
@@ -859,8 +584,20 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
   const [autoRotate, setAutoRotate] = useState(false);
   const [activePreset, setActivePreset] = useState<PresetKey | null>('frente');
   const [lupaOpen, setLupaOpen] = useState(false);
+  const [internalMoveLogoOpen, setInternalMoveLogoOpen] = useState(false);
   const [lupaAnchor, setLupaAnchor] = useState<{ x: number; y: number }>({ x: 0.5, y: 0.44 });
   const legBoundsRef = useRef<THREE.Box3 | null>(null);
+
+  const isMoveLogoOpen = moveLogoOpen !== undefined ? moveLogoOpen : internalMoveLogoOpen;
+  const setMoveLogoOpen = useCallback(
+    (next: boolean) => {
+      if (moveLogoOpen === undefined) {
+        setInternalMoveLogoOpen(next);
+      }
+      onMoveLogoOpenChange?.(next);
+    },
+    [moveLogoOpen, onMoveLogoOpenChange]
+  );
 
   // Refs estables para evitar recalcular texturas al girar la cámara o al cambiar callbacks del padre
   const configRef = useRef(config);
@@ -886,9 +623,11 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
         footColor: config.footColor,
         heelToeColor: config.heelToeColor,
         needleCount: config.needleCount ?? 168,
+        sockSize: config.sockSize ?? '41-46',
         maxColors: config.maxColors ?? 6,
         cleanEdges: config.cleanEdges ?? true,
         logoColorOverrides: config.logoColorOverrides,
+        fullDesign: config.fullDesign,
         pattern: config.pattern,
         logo: config.logo,
         logoBg: config.logoBg,
@@ -901,9 +640,11 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       config.footColor,
       config.heelToeColor,
       config.needleCount,
+      config.sockSize,
       config.maxColors,
       config.cleanEdges,
       config.logoColorOverrides,
+      config.fullDesign,
       config.pattern,
       config.logo,
       config.logoBg,
@@ -938,11 +679,9 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     const cuffTex = cuffTextureRef.current;
     const legCanvas = legCanvasRef.current;
     const legTex = legTextureRef.current;
-    const footCanvas = footCanvasRef.current;
-    const footTex = footTextureRef.current;
     const mats = materialsRef.current;
 
-    if (!cuffCanvas || !cuffTex || !legCanvas || !legTex || !footCanvas || !footTex) return;
+    if (!cuffCanvas || !cuffTex || !legCanvas || !legTex) return;
 
     if (forceKey && lastRenderedKeyRef.current === forceKey) {
       return;
@@ -950,207 +689,77 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
 
     const cfg = configRef.current;
     const cuffCtx = cuffCanvas.getContext('2d');
-    const footCtx = footCanvas.getContext('2d');
-    if (!cuffCtx || !footCtx) return;
+    if (!cuffCtx) return;
 
-    // 0. Actualizar color y sheen textil de todas las zonas (TALÓN Y PUNTERA solo color; geometría 100% fija)
+    // 0. Actualizar color de TALÓN Y PUNTERA (solo color liso; geometría, medida y posición 100% fijas)
     if (mats) {
       const htColor = cfg.heelToeColor || DEFAULT_HEEL_TOE_COLOR;
-      const htDisplay = getRealisticDisplayColor(htColor);
-      mats.heel.color.copy(htDisplay);
-      mats.toe.color.copy(htDisplay);
-
-      const applySheen = (mat: THREE.MeshPhysicalMaterial, hex: string) => {
-        const sp = computeCottonSheenParams(hex);
-        mat.sheen = sp.sheen;
-        mat.sheenRoughness = sp.sheenRoughness;
-        mat.sheenColor.copy(sp.sheenColor);
-      };
-
-      applySheen(mats.cuff, cfg.cuffColor);
-      applySheen(mats.leg, cfg.legColor);
-      applySheen(mats.foot, cfg.footColor);
-      applySheen(mats.heel, htColor);
-      applySheen(mats.toe, htColor);
-
-      const seamU = seamUniformsRef.current;
-      if (seamU) {
-        seamU.uHeelToeColor.value.copy(htDisplay);
-        const htSp = computeCottonSheenParams(htColor);
-        seamU.uHeelToeSheenColor.value.copy(htSp.sheenColor).multiplyScalar(htSp.sheen);
-        seamU.uHeelToeSheenRoughness.value = htSp.sheenRoughness;
-        const footSp = computeCottonSheenParams(cfg.footColor);
-        seamU.uFootSheenColor.value.copy(footSp.sheenColor).multiplyScalar(footSp.sheen);
-        seamU.uFootSheenRoughness.value = footSp.sheenRoughness;
-      }
+      mats.heel.color.set(htColor);
+      mats.toe.color.set(htColor);
     }
-
-    const pattern = cfg.pattern || {
-      type: 'none',
-      color: '#1F4D63',
-      stripesZone: 'cuff',
-      stripesThickness: 'medium',
-      stripesCount: 3,
-      dotsSize: 'medium',
-      dotsDensity: 'medium',
-    };
-
-    const resolvePatternColor = (zoneBg: string, patColor: string): string => {
-      if (zoneBg.trim().toLowerCase() !== patColor.trim().toLowerCase()) {
-        return patColor;
-      }
-      if (cfg.legColor.trim().toLowerCase() !== zoneBg.trim().toLowerCase()) {
-        return cfg.legColor;
-      }
-      return zoneBg.trim().toLowerCase() === '#ffffff' ? '#1F4D63' : '#FFFFFF';
-    };
 
     const needles = cfg.needleCount === 200 ? 200 : 168;
-    const cuffW = cuffCanvas.width;
-    const cuffH = cuffCanvas.height;
-    const footW = footCanvas.width;
-    const footH = footCanvas.height;
 
     // =========================================================================
-    // 1. CUFF CANVAS (Puño con acanalado canalé 2x2 real y rayas tejidas)
+    // 1. CUFF CANVAS (Puño SIEMPRE en color liso con acanalado canalé, sin dibujo)
     // =========================================================================
-    const hasCuffStripes =
-      pattern.type === 'stripes' &&
-      (pattern.stripesZone === 'cuff' || pattern.stripesZone === 'all');
-
-    const sameCuffAndStripeColor =
-      hasCuffStripes &&
-      cfg.cuffColor.trim().toLowerCase() === pattern.color.trim().toLowerCase() &&
-      cfg.legColor.trim().toLowerCase() !== cfg.cuffColor.trim().toLowerCase();
-
-    if (sameCuffAndStripeColor) {
-      cuffCtx.fillStyle = cfg.legColor;
-      cuffCtx.fillRect(0, 0, cuffW, cuffH);
-      cuffCtx.fillStyle = cfg.cuffColor;
-      cuffCtx.fillRect(0, 0, cuffW, Math.round(cuffH * 0.16));
-      drawJacquardStripes(
-        cuffCtx,
-        pattern.stripesCount,
-        pattern.stripesThickness,
-        pattern.color,
-        0.22,
-        0.92,
-        cuffW,
-        cuffH,
-        needles
-      );
-    } else {
-      cuffCtx.fillStyle = cfg.cuffColor;
-      cuffCtx.fillRect(0, 0, cuffW, cuffH);
-      if (hasCuffStripes) {
-        const effColor = resolvePatternColor(cfg.cuffColor, pattern.color);
-        drawJacquardStripes(
-          cuffCtx,
-          pattern.stripesCount,
-          pattern.stripesThickness,
-          effColor,
-          0.14,
-          0.88,
-          cuffW,
-          cuffH,
-          needles
-        );
-      }
-    }
-
-    // Acanalado visible calibrado según luminosidad del puño
-    renderCuffRibbingOverlay(cuffCtx, cuffW, cuffH, needles, cfg.cuffColor);
-
-    const cuffRibRepeatX = needles / 32;
-    if (cuffRibNormalRef.current) {
-      cuffRibNormalRef.current.repeat.set(cuffRibRepeatX, 2.2);
-      cuffRibNormalRef.current.needsUpdate = true;
-    }
-    if (cuffRibRoughRef.current) {
-      cuffRibRoughRef.current.repeat.set(cuffRibRepeatX, 2.2);
-      cuffRibRoughRef.current.needsUpdate = true;
-    }
+    cuffCtx.fillStyle = cfg.cuffColor;
+    cuffCtx.fillRect(0, 0, 1024, 1024);
+    renderCuffRibbingOverlay(cuffCtx, 1024, 1024, needles);
     cuffTex.needsUpdate = true;
 
     // =========================================================================
-    // 2. LEG CANVAS — ÚNICA FUENTE DE VERDAD: KnitPixelGrid (168 o 200 agujas)
+    // 2. REJILLA ÚNICA DEL CALCETÍN ENTERO (pierna + pie hasta la puntera)
     // =========================================================================
-    const grid = buildKnitPixelGrid(cfg, logoImageRef.current);
+    const grid = buildKnitPixelGrid(cfg, logoImageRef.current, fullDesignImageRef.current);
     setCurrentGrid(grid);
     if (onGridReadyRef.current) {
       onGridReadyRef.current(grid);
     }
 
-    // Pintar la cuadrícula como textura de punto tejido (calidad adaptada al equipo y fondo exacto de algodón)
-    const cellPx =
-      qualityProfileRef.current?.legCellPx ??
-      (typeof window !== 'undefined' && window.innerWidth < 768 ? 4 : 6);
-    renderGridToKnitCanvas(grid, legCanvas, cellPx <= 4, cellPx, cfg.legColor);
+    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
 
-    // Alinear el normal map y roughness map de puntadas en V con el número de agujas (escala nítida sin aliasing)
-    const legNormRx = grid.width / 10;
-    const legNormRy = grid.height / 10;
+    const syncZoneTexture = (
+      canvas: HTMLCanvasElement,
+      prevW: number,
+      prevH: number,
+      texRef: React.MutableRefObject<THREE.CanvasTexture | null>,
+      mat?: THREE.MeshStandardMaterial
+    ) => {
+      const curTex = texRef.current;
+      if (!curTex) return;
+      if (canvas.width !== prevW || canvas.height !== prevH) {
+        const nextTex = new THREE.CanvasTexture(canvas);
+        nextTex.flipY = false;
+        nextTex.wrapS = THREE.RepeatWrapping;
+        nextTex.wrapT = THREE.ClampToEdgeWrapping;
+        nextTex.colorSpace = THREE.SRGBColorSpace;
+        nextTex.generateMipmaps = true;
+        nextTex.minFilter = THREE.LinearMipmapLinearFilter;
+        nextTex.magFilter = THREE.LinearFilter;
+        nextTex.anisotropy = curTex.anisotropy;
+        nextTex.needsUpdate = true;
+        curTex.dispose();
+        texRef.current = nextTex;
+        if (mat) {
+          mat.map = nextTex;
+          mat.needsUpdate = true;
+        }
+      } else {
+        curTex.needsUpdate = true;
+      }
+    };
+
+    // Cuerpo completo continuo (pierna + pie hasta la puntera) en una sola textura unificada
+    const prevLegW = legCanvas.width;
+    const prevLegH = legCanvas.height;
+    renderGridToKnitCanvas(grid, legCanvas, isMobile);
+    syncZoneTexture(legCanvas, prevLegW, prevLegH, legTextureRef, mats?.leg);
+
     if (normalMapLegRef.current) {
-      normalMapLegRef.current.repeat.set(legNormRx, legNormRy);
+      normalMapLegRef.current.repeat.set(grid.width / 8, grid.height / 8);
       normalMapLegRef.current.needsUpdate = true;
     }
-    if (roughMapLegRef.current) {
-      roughMapLegRef.current.repeat.set(legNormRx, legNormRy);
-      roughMapLegRef.current.needsUpdate = true;
-    }
-
-    legTex.needsUpdate = true;
-
-    // =========================================================================
-    // 3. FOOT CANVAS (Base + Lunares/Cuadros tejidos + trama de punto real)
-    // =========================================================================
-    const footDisplayCol = getRealisticDisplayColor(cfg.footColor);
-    footCtx.fillStyle = `#${footDisplayCol.getHexString()}`;
-    footCtx.fillRect(0, 0, footW, footH);
-
-    const footPatColor = resolvePatternColor(cfg.footColor, pattern.color);
-    const scaleFoot = footW / 1024;
-
-    if (pattern.type === 'dots') {
-      const cols =
-        pattern.dotsDensity === 'few' ? 4 : pattern.dotsDensity === 'medium' ? 6 : 8;
-      const rows =
-        pattern.dotsDensity === 'few' ? 4 : pattern.dotsDensity === 'medium' ? 5 : 7;
-      const radiusPx =
-        (pattern.dotsSize === 'small' ? 16 : pattern.dotsSize === 'medium' ? 24 : 32) * scaleFoot;
-      const pxStep = Math.max(3, Math.round(6 * scaleFoot));
-
-      for (let r = 0; r < rows; r++) {
-        const v = 0.14 + ((r + 0.5) / rows) * 0.74;
-        for (let c = 0; c < cols; c++) {
-          const u = 0.08 + ((c + 0.3 + (r % 2) * 0.4) / cols) * 0.84;
-          drawPixelatedCircle(footCtx, u * footW, v * footH, radiusPx, footPatColor, pxStep);
-        }
-      }
-    } else if (pattern.type === 'checks') {
-      const cols = 16;
-      const rows = 18;
-      const cellW = footW / cols;
-      const cellH = footH / rows;
-      footCtx.fillStyle = footPatColor;
-
-      for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-          if ((r + c) % 2 !== 0) continue;
-          footCtx.fillRect(
-            Math.round(c * cellW),
-            Math.round(r * cellH),
-            Math.round(cellW * 0.78),
-            Math.round(cellH * 0.78)
-          );
-        }
-      }
-    }
-
-    // Trama de punto jersey real sobre todo el pie (coherente con la caña)
-    renderFootKnitOverlay(footCtx, footW, footH, cfg.footColor);
-
-    footTex.needsUpdate = true;
 
     if (forceKey) {
       lastRenderedKeyRef.current = forceKey;
@@ -1201,7 +810,9 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     let cancelled = false;
     if (config.logo.url) {
       const img = new Image();
-      img.crossOrigin = 'anonymous';
+      if (!config.logo.url.startsWith('data:') && !config.logo.url.startsWith('blob:')) {
+        img.crossOrigin = 'anonymous';
+      }
       img.onload = () => {
         if (cancelled) return;
         logoImageRef.current = img;
@@ -1222,18 +833,62 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     };
   }, [config.logo.url]);
 
-  // Redibujar texturas SOLO cuando cambia el diseño o el logo, con debounce de 150 ms
+  // Preload full-sock design image (100% local in browser)
+  const fullDesignUrl = config.fullDesign?.url || null;
   useEffect(() => {
-    const effectiveKey = `${designKey}|v=${logoVersion}`;
+    let cancelled = false;
+    if (fullDesignUrl) {
+      const img = new Image();
+      if (!fullDesignUrl.startsWith('data:') && !fullDesignUrl.startsWith('blob:')) {
+        img.crossOrigin = 'anonymous';
+      }
+      img.onload = () => {
+        if (cancelled) return;
+        fullDesignImageRef.current = img;
+        setFullDesignVersion((v) => v + 1);
+      };
+      img.onerror = () => {
+        if (cancelled) return;
+        fullDesignImageRef.current = null;
+        setFullDesignVersion((v) => v + 1);
+      };
+      img.src = fullDesignUrl;
+    } else {
+      fullDesignImageRef.current = null;
+      setFullDesignVersion((v) => v + 1);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [fullDesignUrl]);
+
+  // Redibujar texturas SOLO cuando cambia el diseño o las imágenes, con debounce suave
+  useEffect(() => {
+    const effectiveKey = `${designKey}|v=${logoVersion}|fd=${fullDesignVersion}`;
     if (!hasInitialTextureRef.current) {
       updateZoneTextures(effectiveKey);
       return;
     }
+    const delayMs = isMoveLogoOpen ? 40 : 150;
     const timer = window.setTimeout(() => {
       updateZoneTextures(effectiveKey);
-    }, 150);
+    }, delayMs);
     return () => window.clearTimeout(timer);
-  }, [designKey, logoVersion, updateZoneTextures]);
+  }, [designKey, logoVersion, fullDesignVersion, isMoveLogoOpen, updateZoneTextures]);
+
+  // Desactivar giro de cámara mientras se mueve el logo o la lupa
+  useEffect(() => {
+    if (controlsRef.current) {
+      controlsRef.current.enabled = !isMoveLogoOpen && !lupaOpen;
+    }
+  }, [isMoveLogoOpen, lupaOpen]);
+
+  // Cerrar el modo mover logo si se quita el logo o pasa a all-over
+  useEffect(() => {
+    if ((!config.logo.url || config.logo.allOver) && isMoveLogoOpen) {
+      setMoveLogoOpen(false);
+    }
+  }, [config.logo.url, config.logo.allOver, isMoveLogoOpen, setMoveLogoOpen]);
 
   // Update autoRotate on controls & wake on-demand renderer
   useEffect(() => {
@@ -1278,7 +933,8 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     );
     camera.lookAt(TARGET);
 
-    // 3. Renderer con calidad adaptativa (fluido en móvil y equipos poco potentes, máxima nitidez en escritorio)
+    // 3. Renderer con antialias activo en móvil y escritorio, pixelRatio min(dpr, 2) para bordes suaves en pantallas 2.6x-3x
+    const isMobile = window.innerWidth < 768;
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: false,
@@ -1286,32 +942,20 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       preserveDrawingBuffer: false,
     });
     rendererRef.current = renderer;
-
-    const quality = getViewerQualityProfile(renderer, window.innerWidth);
-    qualityProfileRef.current = quality;
-
     renderer.setSize(container.clientWidth, container.clientHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality.maxPixelRatio));
-    renderer.shadowMap.enabled = quality.enableRealShadow;
-    if (quality.enableRealShadow) {
-      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    }
-    // Khronos PBR Neutral: fidelidad exacta de color (blanco puro sin agrisar, colores vivos fieles y negro con detalle)
-    renderer.toneMapping = THREE.NeutralToneMapping;
-    renderer.toneMappingExposure = 1.02;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.shadowMap.enabled = false;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.setClearColor(0xcfdbe6, 1);
+    renderer.setClearColor(0xd4dee8, 1);
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
     container.appendChild(renderer.domElement);
 
-    const maxAnisotropy = quality.maxAnisotropy;
-    const normalAnisotropy = quality.normalAnisotropy;
-
-    // Entorno fotográfico de estudio (softboxes PMREM procedurales, 0 KB de archivos externos)
-    const studioEnvTex = createStudioSoftboxEnvironment(renderer);
-    scene.environment = studioEnvTex;
+    const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    const normalAnisotropy = Math.min(4, maxAnisotropy);
 
     // 4. OrbitControls: vertical bloqueado entre ~60° y ~100°, giro horizontal libre, zoom acotado, sin paneo
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -1326,106 +970,76 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     controls.minPolarAngle = Math.PI * (60 / 180);
     controls.maxPolarAngle = Math.PI * (100 / 180);
 
-    // 5. Iluminación de estudio con luz principal algo más rasante (esculpe el punto incluso en blanco puro
-    //    sin sobreexponer ni aplastar los micro-relieves del tejido; mantiene negro con volumen y detalle)
-    const hemiLight = new THREE.HemisphereLight(0xfefeff, 0xcad5e0, 0.72);
+    // 5. Iluminación luminosa de estudio (el calcetín blanco se ve blanco puro y talón/puntera oscuros conservan volumen)
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0xcbd5e1, 1.45);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfffdf9, 1.56);
-    keyLight.position.set(-2.7, 3.3, 2.3);
-    if (quality.enableRealShadow) {
-      keyLight.castShadow = true;
-      keyLight.shadow.mapSize.width = 512;
-      keyLight.shadow.mapSize.height = 512;
-      keyLight.shadow.camera.near = 1.5;
-      keyLight.shadow.camera.far = 9.0;
-      keyLight.shadow.camera.left = -0.9;
-      keyLight.shadow.camera.right = 0.9;
-      keyLight.shadow.camera.top = 1.3;
-      keyLight.shadow.camera.bottom = -0.5;
-      keyLight.shadow.bias = -0.0005;
-      keyLight.shadow.radius = 4;
-    }
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.55);
+    keyLight.position.set(-2.2, 3.6, 2.8);
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xeef4fb, 0.56);
-    fillLight.position.set(2.6, 1.7, 2.1);
+    const fillLight = new THREE.DirectionalLight(0xf1f5f9, 0.85);
+    fillLight.position.set(2.4, 1.8, 2.2);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0xffffff, 0.92);
-    rimLight.position.set(1.4, 2.5, -2.8);
+    const rimLight = new THREE.DirectionalLight(0xffffff, 0.55);
+    rimLight.position.set(1.2, 2.6, -2.6);
     scene.add(rimLight);
 
-    // 6. Peana cilíndrica mate de estudio (con recepción de sombra suave en escritorio)
+    // 6. Peana cilíndrica clara de estudio
     const podiumGeo = new THREE.CylinderGeometry(0.40, 0.42, 0.075, 64);
     const podiumMat = new THREE.MeshStandardMaterial({
       color: 0xd5dfe8,
-      roughness: 0.68,
-      metalness: 0.02,
-      envMapIntensity: 0.5,
+      roughness: 0.42,
+      metalness: 0.08,
     });
     const podium = new THREE.Mesh(podiumGeo, podiumMat);
     podium.position.set(0, -0.0375, 0);
-    podium.receiveShadow = quality.enableRealShadow;
     scene.add(podium);
 
-    // Sombra de contacto suave adaptada a la pisada del calcetín sobre la peana
-    const contactShadowTex = createFootprintContactShadowTexture();
-    const contactShadowGeo = new THREE.PlaneGeometry(0.68, 0.68);
+    // Sombra de contacto suave sobre la peana
+    const contactShadowTex = createContactShadowTexture();
+    const contactShadowGeo = new THREE.PlaneGeometry(0.66, 0.66);
     const contactShadowMat = new THREE.MeshBasicMaterial({
       map: contactShadowTex,
       transparent: true,
       depthWrite: false,
-      opacity: quality.enableRealShadow ? 0.78 : 0.95,
     });
     const contactShadow = new THREE.Mesh(contactShadowGeo, contactShadowMat);
     contactShadow.rotation.x = -Math.PI / 2;
-    contactShadow.position.set(-0.06, 0.0015, 0.03);
+    contactShadow.position.set(-0.08, 0.001, 0.04);
     scene.add(contactShadow);
 
-    // 7. Mapas PBR textiles procedurales (Normal + Roughness):
-    //    - Punto jersey para caña, pie, talón y puntera
-    //    - Canalé 2x2 profundo para el puño
-    //    - Rizo esponjoso para la planta del pie
-    const jerseyPbr = createJerseyKnitPbrMaps(quality.pbrTileSize, normalAnisotropy);
-    const cuffRibPbr = createCuffRibPbrMaps(quality.pbrTileSize, normalAnisotropy);
-    const terryRizoPbr = createTerryRizoPbrMaps(Math.min(256, quality.pbrTileSize), normalAnisotropy);
-
-    const cloneRepeatTex = (src: THREE.CanvasTexture | null, rx: number, ry: number) => {
-      if (!src) return null;
-      const cloned = src.clone();
-      cloned.repeat.set(rx, ry);
-      cloned.anisotropy = normalAnisotropy;
-      cloned.needsUpdate = true;
-      return cloned;
-    };
-
-    const normalMapLeg = cloneRepeatTex(jerseyPbr.normalMap, 16.8, 21);
-    const roughMapLeg = cloneRepeatTex(jerseyPbr.roughnessMap, 16.8, 21);
+    // 7. Normal Maps: puntadas en V para caña/pie/talón/puntera y canalé para el puño
+    const baseStitchNormal = createKnitStitchNormalTexture(normalAnisotropy);
+    const normalMapLeg = baseStitchNormal ? baseStitchNormal.clone() : null;
+    if (normalMapLeg) {
+      normalMapLeg.repeat.set(21, 26); // se ajusta dinámicamente a grid.width/8 x grid.height/8
+      normalMapLeg.anisotropy = normalAnisotropy;
+      normalMapLeg.needsUpdate = true;
+    }
     normalMapLegRef.current = normalMapLeg;
-    roughMapLegRef.current = roughMapLeg;
 
-    const normalMapFoot = cloneRepeatTex(jerseyPbr.normalMap, 14, 19);
-    const roughMapFoot = cloneRepeatTex(jerseyPbr.roughnessMap, 14, 19);
+    const normalMapFootHeelToe = baseStitchNormal ? baseStitchNormal.clone() : null;
+    if (normalMapFootHeelToe) {
+      normalMapFootHeelToe.repeat.set(24, 22);
+      normalMapFootHeelToe.anisotropy = normalAnisotropy;
+      normalMapFootHeelToe.needsUpdate = true;
+    }
 
-    // Escala proporcionada a los UV reales de talón (1.36 x 0.30) y puntera (1.17 x 0.50) para puntadas visibles a escala real
-    const normalMapHeel = cloneRepeatTex(jerseyPbr.normalMap, 10, 18);
-    const roughMapHeel = cloneRepeatTex(jerseyPbr.roughnessMap, 10, 18);
-    const normalMapToe = cloneRepeatTex(jerseyPbr.normalMap, 11, 15);
-    const roughMapToe = cloneRepeatTex(jerseyPbr.roughnessMap, 11, 15);
+    const normalMapCuffRib = createCuffRibNormalTexture(normalAnisotropy);
+    if (normalMapCuffRib) {
+      normalMapCuffRib.repeat.set(5, 2);
+      normalMapCuffRib.needsUpdate = true;
+    }
 
-    const normalMapCuffRib = cloneRepeatTex(cuffRibPbr.normalMap, 5.25, 2.2);
-    const roughMapCuffRib = cloneRepeatTex(cuffRibPbr.roughnessMap, 5.25, 2.2);
-    cuffRibNormalRef.current = normalMapCuffRib;
-    cuffRibRoughRef.current = roughMapCuffRib;
-
-    // 8. Texturas de color de zona con filtrado suave y anisotropía
+    // 8. Texturas de alta resolución con filtrado suave y anisotropía alta
     const makeZoneTexture = (
       canvasRef: React.MutableRefObject<HTMLCanvasElement | null>,
       texRef: React.MutableRefObject<THREE.CanvasTexture | null>,
       initialColor: string,
-      width = quality.zoneTexSize,
-      height = quality.zoneTexSize
+      width = 1024,
+      height = 1024
     ) => {
       const canvas = document.createElement('canvas');
       canvas.width = width;
@@ -1450,354 +1064,54 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       return tex;
     };
 
-    const cuffTexture = makeZoneTexture(
-      cuffCanvasRef,
-      cuffTextureRef,
-      config.cuffColor,
-      quality.zoneTexSize,
-      quality.zoneTexSize
-    );
+    const cuffTexture = makeZoneTexture(cuffCanvasRef, cuffTextureRef, config.cuffColor, 1024, 1024);
     const legTexture = makeZoneTexture(
       legCanvasRef,
       legTextureRef,
       config.legColor,
-      168 * quality.legCellPx,
-      210 * quality.legCellPx
-    );
-    const footTexture = makeZoneTexture(
-      footCanvasRef,
-      footTextureRef,
-      config.footColor,
-      quality.zoneTexSize,
-      quality.zoneTexSize
+      isMobile ? 672 : 1008,
+      isMobile ? 1800 : 2700
     );
 
-    // 9. Materiales físicos de algodón tejido (MeshPhysicalMaterial con sheen, relieve y rugosidad real)
-    const initCuffSheen = computeCottonSheenParams(config.cuffColor);
-    const cuffMat = new THREE.MeshPhysicalMaterial({
+    // 9. Materiales textiles mates (algodón / poliamida) con relieve suave
+    const cuffMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(0xffffff),
       map: cuffTexture,
-      roughness: 0.96,
-      roughnessMap: roughMapCuffRib,
+      roughness: 0.92,
       metalness: 0,
-      envMapIntensity: 0.34,
-      sheen: initCuffSheen.sheen,
-      sheenRoughness: initCuffSheen.sheenRoughness,
-      sheenColor: initCuffSheen.sheenColor,
       normalMap: normalMapCuffRib,
-      normalScale: new THREE.Vector2(1.5, 0.75),
+      normalScale: new THREE.Vector2(0.55, 0.25),
     });
 
-    const initLegSheen = computeCottonSheenParams(config.legColor);
-    const legMat = new THREE.MeshPhysicalMaterial({
+    const legMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(0xffffff),
       map: legTexture,
-      roughness: 0.96,
-      roughnessMap: roughMapLeg,
+      roughness: 0.92,
       metalness: 0,
-      envMapIntensity: 0.32,
-      sheen: initLegSheen.sheen,
-      sheenRoughness: initLegSheen.sheenRoughness,
-      sheenColor: initLegSheen.sheenColor,
       normalMap: normalMapLeg,
-      normalScale: new THREE.Vector2(1.65, 1.65),
+      normalScale: new THREE.Vector2(0.55, 0.55),
     });
 
-    const initHtHex = config.heelToeColor || DEFAULT_HEEL_TOE_COLOR;
-    const initHtColor = getRealisticDisplayColor(initHtHex);
-    const initHtSheen = computeCottonSheenParams(initHtHex);
-    const initFootSheen = computeCottonSheenParams(config.footColor);
-
-    const seamUniforms = {
-      uSeamEnabled: { value: 0.0 },
-      uHeelCenter: { value: new THREE.Vector3() },
-      uHeelN: { value: new THREE.Vector3(1, 0, 0) },
-      uHeelU: { value: new THREE.Vector3(0, 1, 0) },
-      uHeelV: { value: new THREE.Vector3(0, 0, 1) },
-      uHeelH0: { value: new THREE.Vector4() },
-      uHeelH1: { value: new THREE.Vector4(0, 0, 0, 0.22) },
-      uToeCenter: { value: new THREE.Vector3() },
-      uToeN: { value: new THREE.Vector3(-1, 0, 0) },
-      uToeU: { value: new THREE.Vector3(0, 1, 0) },
-      uToeV: { value: new THREE.Vector3(0, 0, 1) },
-      uToeMaxR: { value: 0.35 },
-      uFootUvBounds: { value: new THREE.Vector4(0, 1, 0, 1) },
-      uFootMap: { value: footTexture as THREE.Texture | null },
-      uHeelToeColor: { value: initHtColor.clone() },
-      uHeelToeSheenColor: { value: initHtSheen.sheenColor.clone().multiplyScalar(initHtSheen.sheen) },
-      uHeelToeSheenRoughness: { value: initHtSheen.sheenRoughness },
-      uFootSheenColor: { value: initFootSheen.sheenColor.clone().multiplyScalar(initFootSheen.sheen) },
-      uFootSheenRoughness: { value: initFootSheen.sheenRoughness },
-    };
-    seamUniformsRef.current = seamUniforms;
-
-    const heelMat = new THREE.MeshPhysicalMaterial({
-      color: initHtColor.clone(),
-      roughness: 0.96,
-      roughnessMap: roughMapHeel,
+    const heelMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(config.heelToeColor || DEFAULT_HEEL_TOE_COLOR),
+      roughness: 0.94,
       metalness: 0,
-      envMapIntensity: 0.35,
-      sheen: initHtSheen.sheen,
-      sheenRoughness: initHtSheen.sheenRoughness,
-      sheenColor: initHtSheen.sheenColor.clone(),
-      normalMap: normalMapHeel,
-      normalScale: new THREE.Vector2(1.55, 1.55),
+      normalMap: normalMapFootHeelToe,
+      normalScale: new THREE.Vector2(0.55, 0.55),
     });
 
-    const footMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color(0xffffff),
-      map: footTexture,
-      roughness: 0.96,
-      roughnessMap: roughMapFoot,
+    const toeMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(config.heelToeColor || DEFAULT_HEEL_TOE_COLOR),
+      roughness: 0.94,
       metalness: 0,
-      envMapIntensity: 0.35,
-      sheen: initFootSheen.sheen,
-      sheenRoughness: initFootSheen.sheenRoughness,
-      sheenColor: initFootSheen.sheenColor,
-      normalMap: normalMapFoot,
-      normalScale: new THREE.Vector2(1.55, 1.55),
+      normalMap: normalMapFootHeelToe,
+      normalScale: new THREE.Vector2(0.55, 0.55),
     });
-
-    const toeMat = new THREE.MeshPhysicalMaterial({
-      color: initHtColor.clone(),
-      roughness: 0.96,
-      roughnessMap: roughMapToe,
-      metalness: 0,
-      envMapIntensity: 0.35,
-      sheen: initHtSheen.sheen,
-      sheenRoughness: initHtSheen.sheenRoughness,
-      sheenColor: initHtSheen.sheenColor.clone(),
-      normalMap: normalMapToe,
-      normalScale: new THREE.Vector2(1.55, 1.55),
-    });
-
-    // Unión tejida suave por píxel en el borde de talón y puntera (elimina el dentado de triángulos
-    // del escaneado original sin cambiar forma ni medidas) + rizo acolchado en la planta del pie.
-    const enableSoleRizo = Boolean(
-      quality.enableSoleRizoShader &&
-        terryRizoPbr.normalMap &&
-        terryRizoPbr.roughnessMap &&
-        terryRizoPbr.aoMap
-    );
-
-    const applySeamAndRizoShader = (
-      mat: THREE.MeshPhysicalMaterial,
-      role: 'foot' | 'heel' | 'toe'
-    ) => {
-      if (enableSoleRizo) {
-        mat.defines = { ...(mat.defines || {}), USE_SOLE_RIZO: '' };
-      }
-      mat.onBeforeCompile = (shader) => {
-        Object.assign(shader.uniforms, seamUniforms);
-        if (enableSoleRizo) {
-          shader.uniforms.uTerryNormalMap = { value: terryRizoPbr.normalMap };
-          shader.uniforms.uTerryRoughnessMap = { value: terryRizoPbr.roughnessMap };
-          shader.uniforms.uTerryAoMap = { value: terryRizoPbr.aoMap };
-        }
-
-        shader.vertexShader = shader.vertexShader
-          .replace(
-            '#include <common>',
-            `#include <common>
-attribute float aSoleWeight;
-varying float vSoleWeight;
-varying vec3 vSockLocalPos;`
-          )
-          .replace(
-            '#include <begin_vertex>',
-            `#include <begin_vertex>
-vSoleWeight = aSoleWeight;
-vSockLocalPos = position;`
-          );
-
-        const roleEvalBody =
-          role === 'heel'
-            ? `if ( uSeamEnabled < 0.5 ) return vec2( 1.0, 0.0 );
-  return mmzEvalHeelSeam( p );`
-            : role === 'toe'
-              ? `if ( uSeamEnabled < 0.5 ) return vec2( 1.0, 0.0 );
-  return mmzEvalToeSeam( p );`
-              : `if ( uSeamEnabled < 0.5 ) return vec2( 0.0, 0.0 );
-  vec2 hS = mmzEvalHeelSeam( p );
-  vec2 tS = mmzEvalToeSeam( p );
-  return vec2( max( hS.x, tS.x ), max( hS.y, tS.y ) );`;
-
-        const mapFragPatch =
-          role === 'foot'
-            ? `#include <map_fragment>
-vec2 mmzSeam = mmzComputeSeam( vSockLocalPos );
-float mmzSeamMask = mmzSeam.x;
-float mmzSeamGroove = mmzSeam.y;
-vec3 mmzFootCol = diffuseColor.rgb;
-#if defined( USE_SOLE_RIZO ) && defined( USE_NORMALMAP_TANGENTSPACE )
-  float mmzSoleMask = clamp( vSoleWeight, 0.0, 1.0 ) * ( 1.0 - mmzSeamMask );
-  float mmzSoleAo = texture2D( uTerryAoMap, vNormalMapUv * 0.62 ).r;
-  vec3 mmzRizoShade = mix( vec3(0.76, 0.79, 0.83), vec3(1.02, 1.02, 1.02), mmzSoleAo );
-  mmzFootCol *= mix( vec3(1.0), mmzRizoShade, mmzSoleMask );
-#endif
-float mmzColorDiff = length( uHeelToeColor - mmzFootCol );
-float mmzGrooveAmp = mix( 0.018, 0.065, clamp( mmzColorDiff * 1.35, 0.0, 1.0 ) );
-diffuseColor.rgb = mix( mmzFootCol, uHeelToeColor, mmzSeamMask ) * ( 1.0 - mmzGrooveAmp * mmzSeamGroove );`
-            : `#include <map_fragment>
-vec2 mmzSeam = mmzComputeSeam( vSockLocalPos );
-float mmzSeamMask = mmzSeam.x;
-float mmzSeamGroove = mmzSeam.y;
-vec3 mmzHtCol = diffuseColor.rgb;
-vec2 mmzFootUv = mmzComputeFootUv( vSockLocalPos );
-vec3 mmzFootCol = texture2D( uFootMap, mmzFootUv ).rgb;
-#if defined( USE_SOLE_RIZO ) && defined( USE_NORMALMAP_TANGENTSPACE )
-  float mmzSoleMask = clamp( vSoleWeight, 0.0, 1.0 ) * ( 1.0 - mmzSeamMask );
-  float mmzSoleAo = texture2D( uTerryAoMap, mmzFootUv * vec2(14.0, 19.0) * 0.62 ).r;
-  vec3 mmzRizoShade = mix( vec3(0.76, 0.79, 0.83), vec3(1.02, 1.02, 1.02), mmzSoleAo );
-  mmzFootCol *= mix( vec3(1.0), mmzRizoShade, mmzSoleMask );
-#endif
-float mmzColorDiff = length( mmzHtCol - mmzFootCol );
-float mmzGrooveAmp = mix( 0.018, 0.065, clamp( mmzColorDiff * 1.35, 0.0, 1.0 ) );
-diffuseColor.rgb = mix( mmzFootCol, mmzHtCol, mmzSeamMask ) * ( 1.0 - mmzGrooveAmp * mmzSeamGroove );`;
-
-        const rizoUvExpr =
-          role === 'foot'
-            ? 'vNormalMapUv * 0.62'
-            : 'mmzComputeFootUv( vSockLocalPos ) * vec2(14.0, 19.0) * 0.62';
-        const rizoRoughUvExpr =
-          role === 'foot'
-            ? 'vRoughnessMapUv * 0.62'
-            : 'mmzComputeFootUv( vSockLocalPos ) * vec2(14.0, 19.0) * 0.62';
-        const sheenBlendPatch =
-          role === 'foot'
-            ? `#include <lights_physical_fragment>
-#ifdef USE_SHEEN
-  material.sheenColor = mix( material.sheenColor, uHeelToeSheenColor, mmzSeamMask );
-  material.sheenRoughness = mix( material.sheenRoughness, uHeelToeSheenRoughness, mmzSeamMask );
-#endif`
-            : `#include <lights_physical_fragment>
-#ifdef USE_SHEEN
-  material.sheenColor = mix( uFootSheenColor, material.sheenColor, mmzSeamMask );
-  material.sheenRoughness = mix( uFootSheenRoughness, material.sheenRoughness, mmzSeamMask );
-#endif`;
-
-        shader.fragmentShader = shader.fragmentShader
-          .replace(
-            '#include <common>',
-            `#include <common>
-uniform float uSeamEnabled;
-uniform vec3 uHeelCenter;
-uniform vec3 uHeelN;
-uniform vec3 uHeelU;
-uniform vec3 uHeelV;
-uniform vec4 uHeelH0;
-uniform vec4 uHeelH1;
-uniform vec3 uToeCenter;
-uniform vec3 uToeN;
-uniform vec3 uToeU;
-uniform vec3 uToeV;
-uniform float uToeMaxR;
-uniform vec4 uFootUvBounds;
-uniform sampler2D uFootMap;
-uniform vec3 uHeelToeColor;
-uniform vec3 uHeelToeSheenColor;
-uniform float uHeelToeSheenRoughness;
-uniform vec3 uFootSheenColor;
-uniform float uFootSheenRoughness;
-#ifdef USE_SOLE_RIZO
-uniform sampler2D uTerryNormalMap;
-uniform sampler2D uTerryRoughnessMap;
-uniform sampler2D uTerryAoMap;
-#endif
-varying float vSoleWeight;
-varying vec3 vSockLocalPos;
-
-vec2 mmzComputeFootUv( vec3 p ) {
-  float u3d = 0.48 * p.x - 0.74 * p.y - 0.47 * p.z;
-  float v3d = -0.68 * p.x - 0.66 * p.y + 0.32 * p.z;
-  float uN = clamp( ( u3d - uFootUvBounds.x ) / uFootUvBounds.y, 0.002, 0.998 );
-  float vN = clamp( ( v3d - uFootUvBounds.z ) / uFootUvBounds.w, 0.002, 0.998 );
-  return vec2( uN, vN );
-}
-
-vec2 mmzEvalHeelSeam( vec3 p ) {
-  vec3 dp = p - uHeelCenter;
-  float distR = length( dp );
-  float pu = dot( dp, uHeelU );
-  float pv = dot( dp, uHeelV );
-  float pn = dot( dp, uHeelN );
-  float rad2d = length( vec2( pu, pv ) );
-  float ang = atan( pv, pu + 1e-6 );
-  float c1 = cos( ang );
-  float s1 = sin( ang );
-  float c2 = cos( 2.0 * ang );
-  float s2 = sin( 2.0 * ang );
-  float c3 = cos( 3.0 * ang );
-  float s3 = sin( 3.0 * ang );
-  float off = uHeelH0.x + uHeelH0.y * c1 + uHeelH0.z * s1 + uHeelH0.w * c2
-            + uHeelH1.x * s2 + uHeelH1.y * c3 + uHeelH1.z * s3;
-  float dRaw = pn - off;
-  float aa = max( 0.0016, fwidth( dRaw ) * 1.15 );
-  float nearSeam = smoothstep( 0.024, 0.006, abs( dRaw ) ) * smoothstep( 0.02, 0.05, rad2d );
-  float stitchRipple = ( sin( ang * 108.0 ) * 0.00042 + sin( ang * 216.0 + 1.1 ) * 0.00014 ) * nearSeam;
-  float dWoven = dRaw + stitchRipple;
-  float radialGuard = smoothstep( uHeelH1.w, uHeelH1.w - 0.035, distR );
-  float mask = smoothstep( -aa, aa, dWoven ) * radialGuard;
-  float groove = exp( -( dWoven * dWoven ) / ( 0.0019 * 0.0019 ) ) * radialGuard;
-  return vec2( mask, groove );
-}
-
-vec2 mmzEvalToeSeam( vec3 p ) {
-  vec3 dp = p - uToeCenter;
-  float distR = length( dp );
-  float pu = dot( dp, uToeU );
-  float pv = dot( dp, uToeV );
-  float pn = dot( dp, uToeN );
-  float rad2d = length( vec2( pu, pv ) );
-  float ang = atan( pv, pu + 1e-6 );
-  float aa = max( 0.0016, fwidth( pn ) * 1.15 );
-  float nearSeam = smoothstep( 0.024, 0.006, abs( pn ) ) * smoothstep( 0.02, 0.05, rad2d );
-  float stitchRipple = ( sin( ang * 114.0 ) * 0.00040 + sin( ang * 228.0 + 0.7 ) * 0.00013 ) * nearSeam;
-  float dWoven = pn + stitchRipple;
-  float radialGuard = smoothstep( uToeMaxR, uToeMaxR - 0.035, distR );
-  float mask = smoothstep( -aa, aa, dWoven ) * radialGuard;
-  float groove = exp( -( dWoven * dWoven ) / ( 0.0019 * 0.0019 ) ) * radialGuard;
-  return vec2( mask, groove );
-}
-
-vec2 mmzComputeSeam( vec3 p ) {
-  ${roleEvalBody}
-}`
-          )
-          .replace('#include <map_fragment>', mapFragPatch)
-          .replace(
-            'vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;',
-            `vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
-#ifdef USE_SOLE_RIZO
-  float soleW = clamp( vSoleWeight, 0.0, 1.0 ) * ( 1.0 - mmzSeamMask );
-  vec3 rizoN = texture2D( uTerryNormalMap, ${rizoUvExpr} ).xyz * 2.0 - 1.0;
-  rizoN.xy *= 2.35;
-  mapN = normalize( mix( mapN, rizoN, soleW * 0.94 ) );
-#endif`
-          )
-          .replace(
-            '#include <roughnessmap_fragment>',
-            `#include <roughnessmap_fragment>
-#if defined( USE_SOLE_RIZO ) && defined( USE_ROUGHNESSMAP )
-  float soleRough = texture2D( uTerryRoughnessMap, ${rizoRoughUvExpr} ).g;
-  roughnessFactor = mix( roughnessFactor, max( roughnessFactor, soleRough * 0.99 ), clamp( vSoleWeight, 0.0, 1.0 ) * ( 1.0 - mmzSeamMask ) * 0.92 );
-#endif`
-          )
-          .replace('#include <lights_physical_fragment>', sheenBlendPatch);
-      };
-      mat.customProgramCacheKey = () =>
-        `mmz-sock-seam-${role}-${enableSoleRizo ? 'rizo' : 'base'}-v1`;
-    };
-
-    applySeamAndRizoShader(footMat, 'foot');
-    applySeamAndRizoShader(heelMat, 'heel');
-    applySeamAndRizoShader(toeMat, 'toe');
 
     materialsRef.current = {
       cuff: cuffMat,
       leg: legMat,
       heel: heelMat,
-      foot: footMat,
       toe: toeMat,
     };
 
@@ -1810,26 +1124,33 @@ vec2 mmzComputeSeam( vec3 p ) {
 
         gltf.scene.position.set(-0.16, 0, 0.03);
 
-        const seamGeos: {
-          foot: THREE.BufferGeometry | null;
-          heel: THREE.BufferGeometry | null;
-          toe: THREE.BufferGeometry | null;
-        } = { foot: null, heel: null, toe: null };
-
-        const computeSoleWeightsAttr = (geo: THREE.BufferGeometry) => {
-          const pAttr = geo.attributes.position;
-          const nAttr = geo.attributes.normal;
-          if (!pAttr) return;
-          const weights = new Float32Array(pAttr.count);
-          for (let i = 0; i < pAttr.count; i++) {
-            const y = pAttr.getY(i);
-            const ny = nAttr ? nAttr.getY(i) : 0;
-            const nyTerm = smoothstep(0.18, -0.32, ny);
-            const yTerm = smoothstep(0.32, 0.14, y);
-            weights[i] = nyTerm * yTerm;
+        // Recortar de forma limpia y estanca las uniones puño-pierna, pie-puntera y pie-talón y unificar UVs de pierna + pie
+        let cuffMeshRef: THREE.Mesh | null = null;
+        let legMeshRef: THREE.Mesh | null = null;
+        let footMeshRef: THREE.Mesh | null = null;
+        let toeMeshRef: THREE.Mesh | null = null;
+        let heelMeshRef: THREE.Mesh | null = null;
+        gltf.scene.traverse((child) => {
+          if ((child as THREE.Mesh).isMesh) {
+            const m = child as THREE.Mesh;
+            const matName =
+              (Array.isArray(m.material) ? m.material[0]?.name : m.material?.name) || '';
+            if (matName === 'cuff') cuffMeshRef = m;
+            else if (matName === 'leg') legMeshRef = m;
+            else if (matName === 'foot') footMeshRef = m;
+            else if (matName === 'toe') toeMeshRef = m;
+            else if (matName === 'heel') heelMeshRef = m;
           }
-          geo.setAttribute('aSoleWeight', new THREE.BufferAttribute(weights, 1));
-        };
+        });
+        if (cuffMeshRef && legMeshRef) {
+          refineSockCuffLegSeam(cuffMeshRef, legMeshRef);
+        }
+        if (footMeshRef && toeMeshRef && heelMeshRef) {
+          refineSockFootToeHeelSeams(footMeshRef, toeMeshRef, heelMeshRef);
+        }
+        if (legMeshRef && footMeshRef) {
+          applyUnifiedSockBodyUvs(legMeshRef, footMeshRef, heelMeshRef);
+        }
 
         gltf.scene.traverse((child) => {
           if ((child as THREE.Mesh).isMesh) {
@@ -1843,16 +1164,7 @@ vec2 mmzComputeSeam( vec3 p ) {
             const posAttr = mesh.geometry.attributes.position;
             const uvAttr = mesh.geometry.attributes.uv;
 
-            if (quality.enableRealShadow) {
-              mesh.castShadow = true;
-            }
-
-            // Corregir el pellizco/mordisco del borde superior del puño (lado -X de la malla original)
-            if (name === 'cuff') {
-              repairCuffTopRim(mesh.geometry);
-            }
-
-            if (posAttr && uvAttr && (name === 'cuff' || name === 'leg')) {
+            if (posAttr && uvAttr && name === 'cuff') {
               let minY = Infinity;
               let maxY = -Infinity;
               for (let i = 0; i < posAttr.count; i++) {
@@ -1863,185 +1175,31 @@ vec2 mmzComputeSeam( vec3 p ) {
               const spanY = Math.max(0.001, maxY - minY);
               for (let i = 0; i < uvAttr.count; i++) {
                 const y = posAttr.getY(i);
-                // Conservar u sin recortar a 1.0 para que el cierre cilíndrico (RepeatWrapping) no genere costura vertical
-                const u = uvAttr.getX(i);
+                const u = Math.max(0.0, Math.min(1.0, uvAttr.getX(i)));
                 const vNorm = Math.max(0.002, Math.min(0.998, (maxY - y) / spanY));
                 uvAttr.setXY(i, u, vNorm);
               }
               uvAttr.needsUpdate = true;
-            } else if (posAttr && uvAttr && name === 'foot') {
-              computeSoleWeightsAttr(mesh.geometry);
-              seamGeos.foot = mesh.geometry;
-            } else if (name === 'heel' || name === 'toe') {
-              computeSoleWeightsAttr(mesh.geometry);
-              if (name === 'heel') seamGeos.heel = mesh.geometry;
-              if (name === 'toe') seamGeos.toe = mesh.geometry;
             }
 
             if (name === 'cuff') {
               mesh.material = cuffMat;
-            } else if (name === 'leg') {
+            } else if (name === 'leg' || name === 'foot') {
               mesh.material = legMat;
             } else if (name === 'heel') {
               mesh.material = heelMat;
-            } else if (name === 'foot') {
-              mesh.material = footMat;
             } else if (name === 'toe') {
               mesh.material = toeMat;
             }
           }
         });
 
-        // Proyección UV unificada del pie (cubre pie + zona adelantada tras acortar la puntera ~1/3)
-        // y contornos suaves de unión tejida para talón (intacto) y puntera (solo zona de los dedos)
-        if (seamGeos.foot && seamGeos.heel && seamGeos.toe) {
-          const footPos = seamGeos.foot.attributes.position;
-          const footUv = seamGeos.foot.attributes.uv;
-          const heelPos = seamGeos.heel.attributes.position;
-          const toePos = seamGeos.toe.attributes.position;
-
-          if (footPos && footUv && toePos) {
-            let minU3d = Infinity;
-            let maxU3d = -Infinity;
-            let minV3d = Infinity;
-            let maxV3d = -Infinity;
-            const expandBounds = (pAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute) => {
-              for (let i = 0; i < pAttr.count; i++) {
-                const x = pAttr.getX(i);
-                const y = pAttr.getY(i);
-                const z = pAttr.getZ(i);
-                const u3d = 0.48 * x - 0.74 * y - 0.47 * z;
-                const v3d = -0.68 * x - 0.66 * y + 0.32 * z;
-                if (u3d < minU3d) minU3d = u3d;
-                if (u3d > maxU3d) maxU3d = u3d;
-                if (v3d < minV3d) minV3d = v3d;
-                if (v3d > maxV3d) maxV3d = v3d;
-              }
-            };
-            expandBounds(footPos);
-            expandBounds(toePos);
-            const spanU3d = Math.max(0.001, maxU3d - minU3d);
-            const spanV3d = Math.max(0.001, maxV3d - minV3d);
-            seamUniforms.uFootUvBounds.value.set(minU3d, spanU3d, minV3d, spanV3d);
-            for (let i = 0; i < footUv.count; i++) {
-              const x = footPos.getX(i);
-              const y = footPos.getY(i);
-              const z = footPos.getZ(i);
-              const u3d = 0.48 * x - 0.74 * y - 0.47 * z;
-              const v3d = -0.68 * x - 0.66 * y + 0.32 * z;
-              const uNorm = Math.max(0.002, Math.min(0.998, (u3d - minU3d) / spanU3d));
-              const vNorm = Math.max(0.002, Math.min(0.998, (v3d - minV3d) / spanV3d));
-              footUv.setXY(i, uNorm, vNorm);
-            }
-            footUv.needsUpdate = true;
-          }
-
-          if (footPos && heelPos && toePos) {
-            const footKeys = new Set<string>();
-            for (let i = 0; i < footPos.count; i++) {
-              footKeys.add(
-                `${Math.round(footPos.getX(i) * 2000)}_${Math.round(footPos.getY(i) * 2000)}_${Math.round(footPos.getZ(i) * 2000)}`
-              );
-            }
-            const heelContour = fitSmoothSeamContour(heelPos, footKeys, 3);
-            const toeContour = fitSmoothSeamContour(toePos, footKeys, 0);
-            if (heelContour && toeContour) {
-              seamUniforms.uHeelCenter.value.copy(heelContour.center);
-              seamUniforms.uHeelN.value.copy(heelContour.n);
-              seamUniforms.uHeelU.value.copy(heelContour.u);
-              seamUniforms.uHeelV.value.copy(heelContour.v);
-              seamUniforms.uHeelH0.value.set(
-                heelContour.coeffs[0] ?? 0,
-                heelContour.coeffs[1] ?? 0,
-                heelContour.coeffs[2] ?? 0,
-                heelContour.coeffs[3] ?? 0
-              );
-              seamUniforms.uHeelH1.value.set(
-                heelContour.coeffs[4] ?? 0,
-                heelContour.coeffs[5] ?? 0,
-                heelContour.coeffs[6] ?? 0,
-                heelContour.maxR
-              );
-
-              // Reducir la puntera ~1/3 (~34%) hacia delante para cubrir solo la zona de los dedos,
-              // manteniendo una unión limpia y recta alrededor del pie sin alterar la forma 3D del calcetín.
-              let maxToePn = 0;
-              for (let i = 0; i < toePos.count; i++) {
-                const pn =
-                  (toePos.getX(i) - toeContour.center.x) * toeContour.n.x +
-                  (toePos.getY(i) - toeContour.center.y) * toeContour.n.y +
-                  (toePos.getZ(i) - toeContour.center.z) * toeContour.n.z;
-                if (pn > maxToePn) maxToePn = pn;
-              }
-              const toeShift = maxToePn * 0.34;
-              let sx = 0;
-              let sy = 0;
-              let sz = 0;
-              let sCount = 0;
-              for (let i = 0; i < toePos.count; i++) {
-                const x = toePos.getX(i);
-                const y = toePos.getY(i);
-                const z = toePos.getZ(i);
-                const pn =
-                  (x - toeContour.center.x) * toeContour.n.x +
-                  (y - toeContour.center.y) * toeContour.n.y +
-                  (z - toeContour.center.z) * toeContour.n.z;
-                if (Math.abs(pn - toeShift) < 0.015) {
-                  sx += x;
-                  sy += y;
-                  sz += z;
-                  sCount++;
-                }
-              }
-              const shiftedCenter = toeContour.center
-                .clone()
-                .addScaledVector(toeContour.n, toeShift);
-              if (sCount >= 10) {
-                const sliceAvg = new THREE.Vector3(sx / sCount, sy / sCount, sz / sCount);
-                // Proyectar el centroide exactamente sobre el plano desplazado toeShift
-                const deltaN = sliceAvg.clone().sub(shiftedCenter).dot(toeContour.n);
-                shiftedCenter.copy(sliceAvg).addScaledVector(toeContour.n, -deltaN);
-              }
-              let shiftedMaxR = 0;
-              for (let i = 0; i < toePos.count; i++) {
-                const x = toePos.getX(i);
-                const y = toePos.getY(i);
-                const z = toePos.getZ(i);
-                const pn =
-                  (x - shiftedCenter.x) * toeContour.n.x +
-                  (y - shiftedCenter.y) * toeContour.n.y +
-                  (z - shiftedCenter.z) * toeContour.n.z;
-                if (pn >= -0.025) {
-                  const r = Math.hypot(
-                    x - shiftedCenter.x,
-                    y - shiftedCenter.y,
-                    z - shiftedCenter.z
-                  );
-                  if (r > shiftedMaxR) shiftedMaxR = r;
-                }
-              }
-
-              seamUniforms.uToeCenter.value.copy(shiftedCenter);
-              seamUniforms.uToeN.value.copy(toeContour.n);
-              seamUniforms.uToeU.value.copy(toeContour.u);
-              seamUniforms.uToeV.value.copy(toeContour.v);
-              seamUniforms.uToeMaxR.value = shiftedMaxR + 0.055;
-              seamUniforms.uSeamEnabled.value = 1.0;
-            }
-          }
-        }
-
         scene.add(gltf.scene);
         gltf.scene.updateMatrixWorld(true);
         // Guardar la caja envolvente real de la caña para centrar la lupa exactamente sobre el logo
-        gltf.scene.traverse((child) => {
-          if ((child as THREE.Mesh).isMesh) {
-            const m = child as THREE.Mesh;
-            if (m.material === legMat) {
-              legBoundsRef.current = new THREE.Box3().setFromObject(m);
-            }
-          }
-        });
+        if (legMeshRef) {
+          legBoundsRef.current = new THREE.Box3().setFromObject(legMeshRef);
+        }
         setIsLoading(false);
         setLoadError(null);
 
@@ -2186,27 +1344,19 @@ vec2 mmzComputeSeam( vec3 p ) {
     controls.addEventListener('change', requestRender);
     controls.addEventListener('start', requestRender);
 
-    let isInViewport = true;
-    const syncVisibility = () => {
-      const active = isInViewport && document.visibilityState !== 'hidden';
-      isVisibleRef.current = active;
-      if (active) {
-        requestRender();
-      } else if (rafActive) {
-        cancelAnimationFrame(animationFrameId);
-        rafActive = false;
-      }
-    };
-
     const visibilityObserver = new IntersectionObserver(
       ([entry]) => {
-        isInViewport = entry.isIntersecting;
-        syncVisibility();
+        isVisibleRef.current = entry.isIntersecting;
+        if (entry.isIntersecting) {
+          requestRender();
+        } else if (rafActive) {
+          cancelAnimationFrame(animationFrameId);
+          rafActive = false;
+        }
       },
       { rootMargin: '150px' }
     );
     visibilityObserver.observe(container);
-    document.addEventListener('visibilitychange', syncVisibility);
 
     requestRender();
 
@@ -2214,7 +1364,7 @@ vec2 mmzComputeSeam( vec3 p ) {
       if (!container || !renderer || !camera) return;
       const width = container.clientWidth;
       const height = container.clientHeight || 1;
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality.maxPixelRatio));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
       renderer.setSize(width, height);
@@ -2230,7 +1380,6 @@ vec2 mmzComputeSeam( vec3 p ) {
       container.removeEventListener('pointerdown', handleUserInteraction);
       controls.removeEventListener('change', requestRender);
       controls.removeEventListener('start', requestRender);
-      document.removeEventListener('visibilitychange', syncVisibility);
       visibilityObserver.disconnect();
       resizeObserver.disconnect();
       controls.dispose();
@@ -2238,30 +1387,18 @@ vec2 mmzComputeSeam( vec3 p ) {
       podiumGeo.dispose();
       podiumMat.dispose();
       studioBgTex?.dispose();
-      studioEnvTex.dispose();
       contactShadowGeo.dispose();
       contactShadowMat.dispose();
       contactShadowTex?.dispose();
-      jerseyPbr.dispose();
-      cuffRibPbr.dispose();
-      terryRizoPbr.dispose();
+      baseStitchNormal?.dispose();
       normalMapLeg?.dispose();
-      roughMapLeg?.dispose();
-      normalMapFoot?.dispose();
-      roughMapFoot?.dispose();
-      normalMapHeel?.dispose();
-      roughMapHeel?.dispose();
-      normalMapToe?.dispose();
-      roughMapToe?.dispose();
+      normalMapFootHeelToe?.dispose();
       normalMapCuffRib?.dispose();
-      roughMapCuffRib?.dispose();
       cuffTexture.dispose();
-      legTexture.dispose();
-      footTexture.dispose();
+      legTextureRef.current?.dispose();
       cuffMat.dispose();
       legMat.dispose();
       heelMat.dispose();
-      footMat.dispose();
       toeMat.dispose();
       if (renderer.domElement && container.contains(renderer.domElement)) {
         container.removeChild(renderer.domElement);
@@ -2317,12 +1454,14 @@ vec2 mmzComputeSeam( vec3 p ) {
     const center = new THREE.Vector3();
     legBox.getCenter(center);
 
-    // Calcular altura del logo dentro de la caña usando logoRect (v=0 arriba, v=1 abajo)
+    // Calcular altura del logo dentro de la pierna usando logoRect (v=0 arriba, v=1 abajo de la pierna)
     let vLogo = 0.5;
     if (currentGrid?.logoRect) {
-      vLogo = currentGrid.logoRect.rowCenter / Math.max(1, currentGrid.height);
+      vLogo = currentGrid.logoRect.rowCenter / Math.max(1, currentGrid.legRows);
     } else if (currentGrid) {
-      vLogo = ((currentGrid.safeZone.minRow + currentGrid.safeZone.maxRow) * 0.5) / Math.max(1, currentGrid.height);
+      vLogo =
+        ((currentGrid.safeZone.minRow + currentGrid.safeZone.maxRow) * 0.5) /
+        Math.max(1, currentGrid.legRows);
     }
     const worldY = legBox.max.y - vLogo * (legBox.max.y - legBox.min.y);
 
@@ -2350,21 +1489,33 @@ vec2 mmzComputeSeam( vec3 p ) {
   // Al cambiar de paso (o pulsar Atrás/Siguiente), el calcetín vuelve solo a la vista de frente
   const setCameraPresetRef = useRef(setCameraPreset);
   setCameraPresetRef.current = setCameraPreset;
+  const setMoveLogoOpenRef = useRef(setMoveLogoOpen);
+  setMoveLogoOpenRef.current = setMoveLogoOpen;
   useEffect(() => {
     if (resetViewSignal && resetViewSignal > 0) {
       setLupaOpen(false);
+      setMoveLogoOpenRef.current(false);
       setCameraPresetRef.current('frente');
     }
   }, [resetViewSignal]);
+
+  useEffect(() => {
+    if (cameraFocusSignal && cameraFocusSignal.seq > 0) {
+      setLupaOpen(false);
+      setCameraPresetRef.current(cameraFocusSignal.preset);
+    }
+  }, [cameraFocusSignal]);
+
+  const canMoveLogo = Boolean(config.logo.url && !config.logo.allOver && onUpdateLogoTransform);
 
   return (
     <div
       data-testid="sock-viewer-card"
       className="relative w-full h-[380px] sm:h-[450px] md:h-[500px] rounded-3xl overflow-hidden bg-gradient-to-b from-[#D2DCE6] via-[#DCE5EE] to-[#B9C6D3] border border-slate-300/80 shadow-float select-none flex flex-col justify-between"
     >
-      {/* Top Overlay: View Presets, Lupa & Auto Rotate (se oculta cuando la lupa integrada está activa) */}
-      {!lupaOpen && (
-        <div className="absolute top-2.5 sm:top-4 left-2.5 sm:left-4 right-2.5 sm:right-4 z-20 flex items-center justify-between pointer-events-none gap-1.5 sm:gap-2">
+      {/* Top Overlay: View Presets, Mover logo, Lupa & Auto Rotate */}
+      {!lupaOpen && !isMoveLogoOpen && (
+        <div className="absolute top-2.5 sm:top-4 left-2.5 sm:left-4 right-2.5 sm:right-4 z-20 flex flex-wrap items-center justify-between pointer-events-none gap-1.5 sm:gap-2">
           {/* Camera Preset Buttons */}
           <div className="flex items-center gap-0.5 sm:gap-1 bg-petrol-dark/80 backdrop-blur-md p-1 rounded-2xl shadow-md border border-white/20 pointer-events-auto">
             {(['frente', 'lado', 'talon'] as PresetKey[]).map((key) => (
@@ -2373,7 +1524,7 @@ vec2 mmzComputeSeam( vec3 p ) {
                 type="button"
                 data-testid={`btn-preset-${key}`}
                 onClick={() => setCameraPreset(key)}
-                className={`px-2.5 sm:px-3 min-h-[38px] sm:min-h-[36px] text-[11px] sm:text-xs font-bold rounded-xl transition-all capitalize ${
+                className={`px-2 sm:px-3 min-h-[36px] text-[11px] sm:text-xs font-bold rounded-xl transition-all capitalize whitespace-nowrap ${
                   activePreset === key && !autoRotate
                     ? 'bg-yarn-mustard text-petrol-dark shadow-xs'
                     : 'text-white/90 hover:bg-white/10'
@@ -2384,19 +1535,39 @@ vec2 mmzComputeSeam( vec3 p ) {
             ))}
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 pointer-events-auto">
+          <div className="flex items-center gap-1 sm:gap-2 pointer-events-auto">
+            {canMoveLogo && (
+              <button
+                type="button"
+                data-testid="btn-move-logo"
+                onClick={() => {
+                  const pos = config.logoPosition || (config.logo.repeatBack ? 'both' : 'front');
+                  setCameraPreset(pos === 'back' ? 'talon' : 'frente');
+                  setLupaOpen(false);
+                  setMoveLogoOpen(true);
+                }}
+                className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 min-h-[40px] text-[11px] sm:text-xs font-bold rounded-2xl backdrop-blur-md transition-all shadow-md border bg-petrol-dark/85 text-white border-white/20 hover:bg-petrol-dark whitespace-nowrap"
+                aria-label="Mover y ajustar el tamaño del logo sobre el calcetín"
+              >
+                <Move className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-yarn-mustard flex-shrink-0" />
+                <span className="hidden sm:inline">Mover logo</span>
+                <span className="sm:hidden">Mover</span>
+              </button>
+            )}
+
             <button
               type="button"
               data-testid="btn-open-lupa"
               onClick={() => {
                 setCameraPreset('frente');
+                setMoveLogoOpen(false);
                 setLupaAnchor(computeLogoScreenAnchor());
                 setLupaOpen(true);
               }}
-              className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 min-h-[40px] sm:min-h-[40px] text-[11px] sm:text-xs font-bold rounded-2xl backdrop-blur-md transition-all shadow-md border bg-petrol-dark/80 text-white border-white/20 hover:bg-petrol-dark/95"
+              className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 min-h-[40px] text-[11px] sm:text-xs font-bold rounded-2xl backdrop-blur-md transition-all shadow-md border bg-petrol-dark/80 text-white border-white/20 hover:bg-petrol-dark/95 whitespace-nowrap"
               aria-label="Abrir la lupa para ver el tejido de cerca"
             >
-              <ZoomIn className="w-4 h-4 text-yarn-mustard" />
+              <ZoomIn className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-yarn-mustard flex-shrink-0" />
               <span>Lupa</span>
             </button>
 
@@ -2408,14 +1579,14 @@ vec2 mmzComputeSeam( vec3 p ) {
                 setAutoRotate(!autoRotate);
                 if (!autoRotate) setActivePreset(null);
               }}
-              className={`flex items-center gap-1.5 px-2.5 sm:px-3 min-h-[40px] sm:min-h-[40px] text-xs font-bold rounded-2xl backdrop-blur-md transition-all shadow-md border ${
+              className={`flex items-center gap-1.5 px-2.5 sm:px-3 min-h-[40px] text-xs font-bold rounded-2xl backdrop-blur-md transition-all shadow-md border whitespace-nowrap ${
                 autoRotate
                   ? 'bg-turquoise text-white border-turquoise shadow-glow'
                   : 'bg-petrol-dark/80 text-white/95 border-white/20 hover:bg-petrol-dark/95'
               }`}
               aria-label={autoRotate ? 'Pausar giro continuo' : 'Activar giro continuo'}
             >
-              <RotateCw className={`w-4 h-4 ${autoRotate ? 'animate-spin' : ''}`} />
+              <RotateCw className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${autoRotate ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Girar</span>
             </button>
           </div>
@@ -2465,8 +1636,17 @@ vec2 mmzComputeSeam( vec3 p ) {
         />
       )}
 
+      {isMoveLogoOpen && canMoveLogo && !lupaOpen && (
+        <InlineLogoMoveOverlay
+          config={config}
+          onUpdateLogoTransform={onUpdateLogoTransform}
+          onChangeLogoPosition={onChangeLogoPosition}
+          onClose={() => setMoveLogoOpen(false)}
+        />
+      )}
+
       {/* Bottom Overlay: Reset Front View Button & Drag hint */}
-      {!lupaOpen && (
+      {!lupaOpen && !isMoveLogoOpen && (
         <div className="absolute bottom-3 sm:bottom-4 left-3 sm:left-4 right-3 sm:right-4 z-20 flex items-center justify-between gap-2 pointer-events-none">
           <button
             type="button"

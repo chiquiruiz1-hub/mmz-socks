@@ -133,9 +133,9 @@ export async function generateFactoryPreviewPng(
     });
   }
 
-  // Panel derecho: textura de punto tejido de la caña (centrada en la cara delantera)
+  // Panel derecho: textura de punto tejido de todo el calcetín (pierna + pie) respetando proporción
   const knitCanvas = document.createElement('canvas');
-  renderGridToKnitCanvas(grid, knitCanvas);
+  renderGridToKnitCanvas(grid, knitCanvas, true);
 
   ctx.fillStyle = '#112531';
   ctx.beginPath();
@@ -147,7 +147,7 @@ export async function generateFactoryPreviewPng(
   ctx.roundRect(566, 124, 578, 448, 14);
   ctx.clip();
 
-  // Mostrar la caña desenrollada centrada en u=0 (delantera en el centro)
+  // Mostrar la cuadrícula desenrollada centrada en u=0 manteniendo proporción sin estirar
   const halfW = knitCanvas.width / 2;
   const shifted = document.createElement('canvas');
   shifted.width = knitCanvas.width;
@@ -156,7 +156,22 @@ export async function generateFactoryPreviewPng(
   if (sctx) {
     sctx.drawImage(knitCanvas, halfW, 0, halfW, knitCanvas.height, 0, 0, halfW, knitCanvas.height);
     sctx.drawImage(knitCanvas, 0, 0, halfW, knitCanvas.height, halfW, 0, halfW, knitCanvas.height);
-    ctx.drawImage(shifted, 566, 124, 578, 448);
+    const boxW = 578;
+    const boxH = 448;
+    const gridAspect = shifted.width / (shifted.height || 1);
+    let drawW = boxW;
+    let drawH = drawW / gridAspect;
+    if (drawH > boxH) {
+      drawH = boxH;
+      drawW = drawH * gridAspect;
+    }
+    ctx.drawImage(
+      shifted,
+      566 + (boxW - drawW) / 2,
+      124 + (boxH - drawH) / 2,
+      drawW,
+      drawH
+    );
   }
   ctx.restore();
 
@@ -222,8 +237,8 @@ export async function downloadMachineDesignFiles(
   const bmpBytes = encodeKnitGridToBmp8Bit(grid);
   const bmpBlob = new Blob([bmpBytes.buffer as ArrayBuffer], { type: 'image/bmp' });
   const stamp = new Date().toISOString().slice(0, 10);
-  const bmpFilename = `mmz-diseno-${grid.width}agujas-${grid.totalInks}colores-${stamp}.bmp`;
-  const previewFilename = `mmz-vista-previa-${grid.width}agujas-${stamp}.png`;
+  const bmpFilename = `mmz-diseno-${grid.width}x${grid.height}-${grid.totalInks}colores-${stamp}.bmp`;
+  const previewFilename = `mmz-vista-previa-${grid.width}x${grid.height}-${stamp}.png`;
 
   triggerBlobDownload(bmpBlob, bmpFilename);
 
