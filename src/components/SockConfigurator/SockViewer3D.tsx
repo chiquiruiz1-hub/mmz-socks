@@ -2,10 +2,15 @@ import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { RotateCw, Eye, Sparkles, AlertCircle, RefreshCw, ZoomIn, X } from 'lucide-react';
-import { ExtendedSockConfig } from '../../utils/pricing';
+import { RotateCw, Eye, Sparkles, AlertCircle, RefreshCw, ZoomIn, X, Move, RotateCcw } from 'lucide-react';
+import { ExtendedSockConfig, LogoPosition } from '../../utils/pricing';
 import { DEFAULT_HEEL_TOE_COLOR } from '../../data/yarnPalette';
 import { buildKnitPixelGrid, KnitPixelGrid } from '../../utils/knitPixelEngine';
+import {
+  refineSockCuffLegSeam,
+  refineSockFootToeHeelSeams,
+  applyUnifiedSockBodyUvs,
+} from '../../utils/sockMeshSeams';
 import {
   renderGridToKnitCanvas,
   renderKnitMacroRegion,
@@ -21,6 +26,11 @@ interface SockViewer3DProps {
   onUseSampleLogo?: () => void;
   onGridReady?: (grid: KnitPixelGrid) => void;
   resetViewSignal?: number;
+  cameraFocusSignal?: { preset: 'frente' | 'lado' | 'talon'; seq: number } | null;
+  onUpdateLogoTransform?: (patch: { yPos?: number; rotation?: number; scale?: number }) => void;
+  onChangeLogoPosition?: (pos: LogoPosition) => void;
+  moveLogoOpen?: boolean;
+  onMoveLogoOpenChange?: (open: boolean) => void;
 }
 
 // Target center point of the sock & podium assembly (entero y ~24% más grande con margen libre arriba y abajo en 360-430px y escritorio)
@@ -38,69 +48,6 @@ const PRESETS = {
 } as const;
 
 type PresetKey = keyof typeof PRESETS;
-
-/**
- * Draw a pixelated Jacquard circle on a 2D context (for foot zone)
- */
-function drawPixelatedCircle(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  radius: number,
-  color: string,
-  pixelSize = 6
-) {
-  ctx.fillStyle = color;
-  const rSq = radius * radius;
-  const startX = Math.floor((cx - radius) / pixelSize) * pixelSize;
-  const endX = Math.ceil((cx + radius) / pixelSize) * pixelSize;
-  const startY = Math.floor((cy - radius) / pixelSize) * pixelSize;
-  const endY = Math.ceil((cy + radius) / pixelSize) * pixelSize;
-
-  for (let y = startY; y <= endY; y += pixelSize) {
-    for (let x = startX; x <= endX; x += pixelSize) {
-      const dx = x + pixelSize / 2 - cx;
-      const dy = y + pixelSize / 2 - cy;
-      if (dx * dx + dy * dy <= rSq) {
-        ctx.fillRect(x, y, pixelSize, pixelSize);
-      }
-    }
-  }
-}
-
-/**
- * Draw horizontal Jacquard stripes with soft anti-aliased edges (avoids zigzag moiré on high-DPI screens)
- */
-function drawJacquardStripes(
-  ctx: CanvasRenderingContext2D,
-  count: number,
-  thickness: 'thin' | 'medium' | 'thick',
-  stripeColor: string,
-  vStart = 0.10,
-  vEnd = 0.90
-) {
-  const safeCount = Math.max(2, Math.min(6, count));
-  const span = vEnd - vStart;
-  const step = span / safeCount;
-  const ratio = thickness === 'thin' ? 0.28 : thickness === 'medium' ? 0.46 : 0.64;
-  const bandH = step * ratio;
-
-  for (let i = 0; i < safeCount; i++) {
-    const centerV = vStart + step * (i + 0.5);
-    const yTop = Math.round((centerV - bandH / 2) * 1024);
-    const hPx = Math.max(8, Math.round(bandH * 1024));
-
-    ctx.fillStyle = stripeColor;
-    ctx.fillRect(0, yTop, 1024, hPx);
-
-    // Borde suavizado de 2 px para que el mipmapping filtre sin dientes de sierra ni moaré
-    ctx.save();
-    ctx.globalAlpha = 0.42;
-    ctx.fillRect(0, yTop - 2, 1024, 2);
-    ctx.fillRect(0, yTop + hPx, 1024, 2);
-    ctx.restore();
-  }
-}
 
 /**
  * Light studio gradient backdrop texture (contrast for white, black and colored socks, and preserved in PDF/PNG snapshots)
@@ -390,6 +337,209 @@ const InlineKnitLupa: React.FC<InlineKnitLupaProps> = ({
   );
 };
 
+// ---------------------------------------------------------------------------
+// Modo interactivo DENTRO del visor 3D para mover, escalar (pinch / +/- / rueda)
+// y alternar Delante/Detrás directamente sobre el calcetín con el dedo o ratón.
+// ---------------------------------------------------------------------------
+interface InlineLogoMoveOverlayProps {
+  config: ExtendedSockConfig;
+  onUpdateLogoTransform?: (patch: { yPos?: number; rotation?: number; scale?: number }) => void;
+  onChangeLogoPosition?: (pos: LogoPosition) => void;
+  onClose: () => void;
+}
+
+const InlineLogoMoveOverlay: React.FC<InlineLogoMoveOverlayProps> = ({
+  config,
+  onUpdateLogoTransform,
+  onChangeLogoPosition,
+  onClose,
+}) => {
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const dragRef = useRef<{
+    startX: number;
+    startY: number;
+    startYPos: number;
+    startRot: number;
+  } | null>(null);
+  const pinchRef = useRef<{
+    startDist: number;
+    startScale: number;
+  } | null>(null);
+
+  const clampYPos = (v: number) => Math.max(0.05, Math.min(0.95, Math.round(v * 100) / 100));
+  const clampRot = (v: number) => Math.max(-90, Math.min(90, Math.round(v)));
+  const clampScale = (v: number) => Math.max(0.4, Math.min(1.5, Math.round(v * 20) / 20));
+
+  const getPinchDistance = (pts: { x: number; y: number }[]) => {
+    if (pts.length < 2) return 0;
+    const dx = pts[0].x - pts[1].x;
+    const dy = pts[0].y - pts[1].y;
+    return Math.sqrt(dx * dx + dy * dy);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    const pts = Array.from(pointersRef.current.values());
+    if (pts.length === 1) {
+      dragRef.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        startYPos: config.logo.yPos ?? 0.45,
+        startRot: config.logo.rotation ?? 0,
+      };
+      pinchRef.current = null;
+    } else if (pts.length >= 2) {
+      dragRef.current = null;
+      pinchRef.current = {
+        startDist: Math.max(10, getPinchDistance(pts)),
+        startScale: config.logo.scale ?? 1.15,
+      };
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!pointersRef.current.has(e.pointerId)) return;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const pts = Array.from(pointersRef.current.values());
+
+    if (pts.length >= 2 && pinchRef.current) {
+      const dist = getPinchDistance(pts);
+      const ratio = dist / pinchRef.current.startDist;
+      onUpdateLogoTransform?.({
+        scale: clampScale(pinchRef.current.startScale * ratio),
+      });
+      return;
+    }
+
+    if (pts.length === 1 && dragRef.current) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const w = Math.max(160, rect.width);
+      const h = Math.max(160, rect.height);
+      const dx = e.clientX - dragRef.current.startX;
+      const dy = e.clientY - dragRef.current.startY;
+
+      onUpdateLogoTransform?.({
+        rotation: clampRot(dragRef.current.startRot + (dx / w) * 180),
+        yPos: clampYPos(dragRef.current.startYPos + (dy / h) * 1.15),
+      });
+    }
+  };
+
+  const handlePointerUpOrCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointersRef.current.delete(e.pointerId);
+    const pts = Array.from(pointersRef.current.values());
+    if (pts.length === 1) {
+      pinchRef.current = null;
+      dragRef.current = {
+        startX: pts[0].x,
+        startY: pts[0].y,
+        startYPos: config.logo.yPos ?? 0.45,
+        startRot: config.logo.rotation ?? 0,
+      };
+    } else if (pts.length === 0) {
+      dragRef.current = null;
+      pinchRef.current = null;
+    }
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.05 : -0.05;
+    onUpdateLogoTransform?.({
+      scale: clampScale((config.logo.scale ?? 1.15) + delta),
+    });
+  };
+
+  const logoPos = config.logoPosition || (config.logo.repeatBack ? 'both' : 'front');
+
+  return (
+    <div
+      data-testid="logo-move-overlay"
+      className="absolute inset-0 z-30 select-none touch-none cursor-grab active:cursor-grabbing bg-petrol-dark/10"
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUpOrCancel}
+      onPointerCancel={handlePointerUpOrCancel}
+      onWheel={handleWheel}
+    >
+      {/* Barra superior del modo mover logo */}
+      <div className="absolute top-2.5 sm:top-3 left-2.5 sm:left-3 right-2.5 sm:right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-auto">
+        <div className="flex flex-wrap items-center gap-1 bg-petrol-dark/90 backdrop-blur-md p-1 rounded-2xl border border-white/20 shadow-lg">
+          <button
+            type="button"
+            data-testid="move-overlay-scale-minus"
+            onClick={() =>
+              onUpdateLogoTransform?.({ scale: clampScale((config.logo.scale ?? 1.15) - 0.1) })
+            }
+            className="min-w-[40px] min-h-[40px] px-2.5 rounded-xl text-sm font-extrabold text-white hover:bg-white/15"
+            aria-label="Hacer logo más pequeño"
+          >
+            −
+          </button>
+          <span className="px-1.5 text-[11px] font-bold text-yarn-mustard">
+            {Math.round((config.logo.scale ?? 1.15) * 100)}%
+          </span>
+          <button
+            type="button"
+            data-testid="move-overlay-scale-plus"
+            onClick={() =>
+              onUpdateLogoTransform?.({ scale: clampScale((config.logo.scale ?? 1.15) + 0.1) })
+            }
+            className="min-w-[40px] min-h-[40px] px-2.5 rounded-xl text-sm font-extrabold text-white hover:bg-white/15"
+            aria-label="Hacer logo más grande"
+          >
+            +
+          </button>
+
+          {onChangeLogoPosition && (
+            <button
+              type="button"
+              data-testid="move-overlay-pos-toggle"
+              onClick={() =>
+                onChangeLogoPosition(
+                  logoPos === 'front' ? 'back' : logoPos === 'back' ? 'both' : 'front'
+                )
+              }
+              className="min-h-[40px] px-2.5 rounded-xl text-[11px] font-bold text-white/95 hover:bg-white/15 border-l border-white/15"
+            >
+              {logoPos === 'front' ? 'Delante' : logoPos === 'back' ? 'Detrás' : 'Ambos'}
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="move-overlay-center"
+            onClick={() => onUpdateLogoTransform?.({ yPos: 0.45, rotation: 0, scale: 1.15 })}
+            className="min-h-[40px] px-2.5 rounded-xl text-[11px] font-bold text-white/90 hover:bg-white/15 inline-flex items-center gap-1 border-l border-white/15"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Centrar</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          data-testid="btn-close-move-logo"
+          onClick={onClose}
+          className="inline-flex items-center gap-1.5 px-4 min-h-[44px] rounded-2xl bg-yarn-mustard hover:bg-white text-petrol-dark text-xs font-extrabold border border-white/25 shadow-lg transition-colors"
+        >
+          <span>Listo</span>
+        </button>
+      </div>
+
+      {/* Indicación corta en la base del visor */}
+      <div className="absolute bottom-3 left-3 right-3 flex justify-center pointer-events-none">
+        <span className="px-3 py-1.5 rounded-full bg-petrol-dark/90 backdrop-blur-md border border-white/15 text-[11px] text-white font-medium shadow-md text-center">
+          Arrastra para mover el logo · Pellizca o usa +/- para el tamaño
+        </span>
+      </div>
+    </div>
+  );
+};
+
 export const SockViewer3D: React.FC<SockViewer3DProps> = ({
   config,
   onSnapshotReady,
@@ -397,6 +547,11 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
   onUseSampleLogo: _onUseSampleLogo,
   onGridReady,
   resetViewSignal,
+  cameraFocusSignal,
+  onUpdateLogoTransform,
+  onChangeLogoPosition,
+  moveLogoOpen,
+  onMoveLogoOpenChange,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -408,7 +563,6 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     cuff: THREE.MeshStandardMaterial;
     leg: THREE.MeshStandardMaterial;
     heel: THREE.MeshStandardMaterial;
-    foot: THREE.MeshStandardMaterial;
     toe: THREE.MeshStandardMaterial;
   } | null>(null);
 
@@ -418,11 +572,11 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
   const cuffTextureRef = useRef<THREE.CanvasTexture | null>(null);
   const legCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const legTextureRef = useRef<THREE.CanvasTexture | null>(null);
-  const footCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const footTextureRef = useRef<THREE.CanvasTexture | null>(null);
 
   const logoImageRef = useRef<HTMLImageElement | null>(null);
+  const fullDesignImageRef = useRef<HTMLImageElement | null>(null);
   const [logoVersion, setLogoVersion] = useState(0);
+  const [fullDesignVersion, setFullDesignVersion] = useState(0);
   const [currentGrid, setCurrentGrid] = useState<KnitPixelGrid | null>(null);
 
   const [isLoading, setIsLoading] = useState(true);
@@ -430,8 +584,20 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
   const [autoRotate, setAutoRotate] = useState(false);
   const [activePreset, setActivePreset] = useState<PresetKey | null>('frente');
   const [lupaOpen, setLupaOpen] = useState(false);
+  const [internalMoveLogoOpen, setInternalMoveLogoOpen] = useState(false);
   const [lupaAnchor, setLupaAnchor] = useState<{ x: number; y: number }>({ x: 0.5, y: 0.44 });
   const legBoundsRef = useRef<THREE.Box3 | null>(null);
+
+  const isMoveLogoOpen = moveLogoOpen !== undefined ? moveLogoOpen : internalMoveLogoOpen;
+  const setMoveLogoOpen = useCallback(
+    (next: boolean) => {
+      if (moveLogoOpen === undefined) {
+        setInternalMoveLogoOpen(next);
+      }
+      onMoveLogoOpenChange?.(next);
+    },
+    [moveLogoOpen, onMoveLogoOpenChange]
+  );
 
   // Refs estables para evitar recalcular texturas al girar la cámara o al cambiar callbacks del padre
   const configRef = useRef(config);
@@ -457,9 +623,11 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
         footColor: config.footColor,
         heelToeColor: config.heelToeColor,
         needleCount: config.needleCount ?? 168,
+        sockSize: config.sockSize ?? '41-46',
         maxColors: config.maxColors ?? 6,
         cleanEdges: config.cleanEdges ?? true,
         logoColorOverrides: config.logoColorOverrides,
+        fullDesign: config.fullDesign,
         pattern: config.pattern,
         logo: config.logo,
         logoBg: config.logoBg,
@@ -472,9 +640,11 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       config.footColor,
       config.heelToeColor,
       config.needleCount,
+      config.sockSize,
       config.maxColors,
       config.cleanEdges,
       config.logoColorOverrides,
+      config.fullDesign,
       config.pattern,
       config.logo,
       config.logoBg,
@@ -509,11 +679,9 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     const cuffTex = cuffTextureRef.current;
     const legCanvas = legCanvasRef.current;
     const legTex = legTextureRef.current;
-    const footCanvas = footCanvasRef.current;
-    const footTex = footTextureRef.current;
     const mats = materialsRef.current;
 
-    if (!cuffCanvas || !cuffTex || !legCanvas || !legTex || !footCanvas || !footTex) return;
+    if (!cuffCanvas || !cuffTex || !legCanvas || !legTex) return;
 
     if (forceKey && lastRenderedKeyRef.current === forceKey) {
       return;
@@ -521,154 +689,77 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
 
     const cfg = configRef.current;
     const cuffCtx = cuffCanvas.getContext('2d');
-    const footCtx = footCanvas.getContext('2d');
-    if (!cuffCtx || !footCtx) return;
+    if (!cuffCtx) return;
 
-    // 0. Actualizar color de TALÓN Y PUNTERA (solo color; geometría, medida y posición 100% fijas)
+    // 0. Actualizar color de TALÓN Y PUNTERA (solo color liso; geometría, medida y posición 100% fijas)
     if (mats) {
       const htColor = cfg.heelToeColor || DEFAULT_HEEL_TOE_COLOR;
       mats.heel.color.set(htColor);
       mats.toe.color.set(htColor);
     }
 
-    const pattern = cfg.pattern || {
-      type: 'none',
-      color: '#1F4D63',
-      stripesZone: 'cuff',
-      stripesThickness: 'medium',
-      stripesCount: 3,
-      dotsSize: 'medium',
-      dotsDensity: 'medium',
-    };
-
-    const resolvePatternColor = (zoneBg: string, patColor: string): string => {
-      if (zoneBg.trim().toLowerCase() !== patColor.trim().toLowerCase()) {
-        return patColor;
-      }
-      if (cfg.legColor.trim().toLowerCase() !== zoneBg.trim().toLowerCase()) {
-        return cfg.legColor;
-      }
-      return zoneBg.trim().toLowerCase() === '#ffffff' ? '#1F4D63' : '#FFFFFF';
-    };
-
     const needles = cfg.needleCount === 200 ? 200 : 168;
 
     // =========================================================================
-    // 1. CUFF CANVAS (Puño con acanalado canalé 2x2 visible)
+    // 1. CUFF CANVAS (Puño SIEMPRE en color liso con acanalado canalé, sin dibujo)
     // =========================================================================
-    const hasCuffStripes =
-      pattern.type === 'stripes' &&
-      (pattern.stripesZone === 'cuff' || pattern.stripesZone === 'all');
-
-    const sameCuffAndStripeColor =
-      hasCuffStripes &&
-      cfg.cuffColor.trim().toLowerCase() === pattern.color.trim().toLowerCase() &&
-      cfg.legColor.trim().toLowerCase() !== cfg.cuffColor.trim().toLowerCase();
-
-    if (sameCuffAndStripeColor) {
-      cuffCtx.fillStyle = cfg.legColor;
-      cuffCtx.fillRect(0, 0, 1024, 1024);
-      cuffCtx.fillStyle = cfg.cuffColor;
-      cuffCtx.fillRect(0, 0, 1024, Math.round(1024 * 0.16));
-      drawJacquardStripes(
-        cuffCtx,
-        pattern.stripesCount,
-        pattern.stripesThickness,
-        pattern.color,
-        0.22,
-        0.92
-      );
-    } else {
-      cuffCtx.fillStyle = cfg.cuffColor;
-      cuffCtx.fillRect(0, 0, 1024, 1024);
-      if (hasCuffStripes) {
-        const effColor = resolvePatternColor(cfg.cuffColor, pattern.color);
-        drawJacquardStripes(
-          cuffCtx,
-          pattern.stripesCount,
-          pattern.stripesThickness,
-          effColor,
-          0.14,
-          0.88
-        );
-      }
-    }
-
-    // Acanalado visible en el puño
+    cuffCtx.fillStyle = cfg.cuffColor;
+    cuffCtx.fillRect(0, 0, 1024, 1024);
     renderCuffRibbingOverlay(cuffCtx, 1024, 1024, needles);
     cuffTex.needsUpdate = true;
 
     // =========================================================================
-    // 2. LEG CANVAS — ÚNICA FUENTE DE VERDAD: KnitPixelGrid (168 o 200 agujas)
+    // 2. REJILLA ÚNICA DEL CALCETÍN ENTERO (pierna + pie hasta la puntera)
     // =========================================================================
-    const grid = buildKnitPixelGrid(cfg, logoImageRef.current);
+    const grid = buildKnitPixelGrid(cfg, logoImageRef.current, fullDesignImageRef.current);
     setCurrentGrid(grid);
     if (onGridReadyRef.current) {
       onGridReadyRef.current(grid);
     }
 
-    // Pintar la cuadrícula como textura de punto tejido (compacta en móvil para menor carga GPU)
     const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
-    renderGridToKnitCanvas(grid, legCanvas, isMobile);
 
-    // Alinear el normal map de puntadas en V exactamente con el número de agujas
+    const syncZoneTexture = (
+      canvas: HTMLCanvasElement,
+      prevW: number,
+      prevH: number,
+      texRef: React.MutableRefObject<THREE.CanvasTexture | null>,
+      mat?: THREE.MeshStandardMaterial
+    ) => {
+      const curTex = texRef.current;
+      if (!curTex) return;
+      if (canvas.width !== prevW || canvas.height !== prevH) {
+        const nextTex = new THREE.CanvasTexture(canvas);
+        nextTex.flipY = false;
+        nextTex.wrapS = THREE.RepeatWrapping;
+        nextTex.wrapT = THREE.ClampToEdgeWrapping;
+        nextTex.colorSpace = THREE.SRGBColorSpace;
+        nextTex.generateMipmaps = true;
+        nextTex.minFilter = THREE.LinearMipmapLinearFilter;
+        nextTex.magFilter = THREE.LinearFilter;
+        nextTex.anisotropy = curTex.anisotropy;
+        nextTex.needsUpdate = true;
+        curTex.dispose();
+        texRef.current = nextTex;
+        if (mat) {
+          mat.map = nextTex;
+          mat.needsUpdate = true;
+        }
+      } else {
+        curTex.needsUpdate = true;
+      }
+    };
+
+    // Cuerpo completo continuo (pierna + pie hasta la puntera) en una sola textura unificada
+    const prevLegW = legCanvas.width;
+    const prevLegH = legCanvas.height;
+    renderGridToKnitCanvas(grid, legCanvas, isMobile);
+    syncZoneTexture(legCanvas, prevLegW, prevLegH, legTextureRef, mats?.leg);
+
     if (normalMapLegRef.current) {
       normalMapLegRef.current.repeat.set(grid.width / 8, grid.height / 8);
       normalMapLegRef.current.needsUpdate = true;
     }
-
-    legTex.needsUpdate = true;
-
-    // =========================================================================
-    // 3. FOOT CANVAS (Base + Lunares/Cuadros opcionales + micro-punto)
-    // =========================================================================
-    footCtx.fillStyle = cfg.footColor;
-    footCtx.fillRect(0, 0, 1024, 1024);
-
-    const footPatColor = resolvePatternColor(cfg.footColor, pattern.color);
-
-    if (pattern.type === 'dots') {
-      const cols =
-        pattern.dotsDensity === 'few' ? 4 : pattern.dotsDensity === 'medium' ? 6 : 8;
-      const rows =
-        pattern.dotsDensity === 'few' ? 4 : pattern.dotsDensity === 'medium' ? 5 : 7;
-      const radiusPx =
-        pattern.dotsSize === 'small' ? 16 : pattern.dotsSize === 'medium' ? 24 : 32;
-
-      for (let r = 0; r < rows; r++) {
-        const v = 0.14 + ((r + 0.5) / rows) * 0.74;
-        for (let c = 0; c < cols; c++) {
-          const u = 0.08 + ((c + 0.3 + (r % 2) * 0.4) / cols) * 0.84;
-          drawPixelatedCircle(footCtx, u * 1024, v * 1024, radiusPx, footPatColor, 6);
-        }
-      }
-    } else if (pattern.type === 'checks') {
-      const cols = 16;
-      const rows = 18;
-      const cellW = 1024 / cols;
-      const cellH = 1024 / rows;
-      footCtx.fillStyle = footPatColor;
-
-      for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-          if ((r + c) % 2 !== 0) continue;
-          footCtx.fillRect(
-            Math.round(c * cellW),
-            Math.round(r * cellH),
-            Math.round(cellW * 0.78),
-            Math.round(cellH * 0.78)
-          );
-        }
-      }
-    }
-
-    // Sutil trama de punto en el pie
-    footCtx.fillStyle = 'rgba(0, 0, 0, 0.035)';
-    for (let y = 0; y < 1024; y += 8) {
-      footCtx.fillRect(0, y, 1024, 1.5);
-    }
-
-    footTex.needsUpdate = true;
 
     if (forceKey) {
       lastRenderedKeyRef.current = forceKey;
@@ -719,7 +810,9 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     let cancelled = false;
     if (config.logo.url) {
       const img = new Image();
-      img.crossOrigin = 'anonymous';
+      if (!config.logo.url.startsWith('data:') && !config.logo.url.startsWith('blob:')) {
+        img.crossOrigin = 'anonymous';
+      }
       img.onload = () => {
         if (cancelled) return;
         logoImageRef.current = img;
@@ -740,18 +833,62 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     };
   }, [config.logo.url]);
 
-  // Redibujar texturas SOLO cuando cambia el diseño o el logo, con debounce de 150 ms
+  // Preload full-sock design image (100% local in browser)
+  const fullDesignUrl = config.fullDesign?.url || null;
   useEffect(() => {
-    const effectiveKey = `${designKey}|v=${logoVersion}`;
+    let cancelled = false;
+    if (fullDesignUrl) {
+      const img = new Image();
+      if (!fullDesignUrl.startsWith('data:') && !fullDesignUrl.startsWith('blob:')) {
+        img.crossOrigin = 'anonymous';
+      }
+      img.onload = () => {
+        if (cancelled) return;
+        fullDesignImageRef.current = img;
+        setFullDesignVersion((v) => v + 1);
+      };
+      img.onerror = () => {
+        if (cancelled) return;
+        fullDesignImageRef.current = null;
+        setFullDesignVersion((v) => v + 1);
+      };
+      img.src = fullDesignUrl;
+    } else {
+      fullDesignImageRef.current = null;
+      setFullDesignVersion((v) => v + 1);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [fullDesignUrl]);
+
+  // Redibujar texturas SOLO cuando cambia el diseño o las imágenes, con debounce suave
+  useEffect(() => {
+    const effectiveKey = `${designKey}|v=${logoVersion}|fd=${fullDesignVersion}`;
     if (!hasInitialTextureRef.current) {
       updateZoneTextures(effectiveKey);
       return;
     }
+    const delayMs = isMoveLogoOpen ? 40 : 150;
     const timer = window.setTimeout(() => {
       updateZoneTextures(effectiveKey);
-    }, 150);
+    }, delayMs);
     return () => window.clearTimeout(timer);
-  }, [designKey, logoVersion, updateZoneTextures]);
+  }, [designKey, logoVersion, fullDesignVersion, isMoveLogoOpen, updateZoneTextures]);
+
+  // Desactivar giro de cámara mientras se mueve el logo o la lupa
+  useEffect(() => {
+    if (controlsRef.current) {
+      controlsRef.current.enabled = !isMoveLogoOpen && !lupaOpen;
+    }
+  }, [isMoveLogoOpen, lupaOpen]);
+
+  // Cerrar el modo mover logo si se quita el logo o pasa a all-over
+  useEffect(() => {
+    if ((!config.logo.url || config.logo.allOver) && isMoveLogoOpen) {
+      setMoveLogoOpen(false);
+    }
+  }, [config.logo.url, config.logo.allOver, isMoveLogoOpen, setMoveLogoOpen]);
 
   // Update autoRotate on controls & wake on-demand renderer
   useEffect(() => {
@@ -933,9 +1070,8 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       legTextureRef,
       config.legColor,
       isMobile ? 672 : 1008,
-      isMobile ? 840 : 1260
+      isMobile ? 1800 : 2700
     );
-    const footTexture = makeZoneTexture(footCanvasRef, footTextureRef, config.footColor, 1024, 1024);
 
     // 9. Materiales textiles mates (algodón / poliamida) con relieve suave
     const cuffMat = new THREE.MeshStandardMaterial({
@@ -964,15 +1100,6 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       normalScale: new THREE.Vector2(0.55, 0.55),
     });
 
-    const footMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(0xffffff),
-      map: footTexture,
-      roughness: 0.93,
-      metalness: 0,
-      normalMap: normalMapFootHeelToe,
-      normalScale: new THREE.Vector2(0.5, 0.5),
-    });
-
     const toeMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(config.heelToeColor || DEFAULT_HEEL_TOE_COLOR),
       roughness: 0.94,
@@ -985,7 +1112,6 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       cuff: cuffMat,
       leg: legMat,
       heel: heelMat,
-      foot: footMat,
       toe: toeMat,
     };
 
@@ -997,6 +1123,34 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
         if (isDisposed) return;
 
         gltf.scene.position.set(-0.16, 0, 0.03);
+
+        // Recortar de forma limpia y estanca las uniones puño-pierna, pie-puntera y pie-talón y unificar UVs de pierna + pie
+        let cuffMeshRef: THREE.Mesh | null = null;
+        let legMeshRef: THREE.Mesh | null = null;
+        let footMeshRef: THREE.Mesh | null = null;
+        let toeMeshRef: THREE.Mesh | null = null;
+        let heelMeshRef: THREE.Mesh | null = null;
+        gltf.scene.traverse((child) => {
+          if ((child as THREE.Mesh).isMesh) {
+            const m = child as THREE.Mesh;
+            const matName =
+              (Array.isArray(m.material) ? m.material[0]?.name : m.material?.name) || '';
+            if (matName === 'cuff') cuffMeshRef = m;
+            else if (matName === 'leg') legMeshRef = m;
+            else if (matName === 'foot') footMeshRef = m;
+            else if (matName === 'toe') toeMeshRef = m;
+            else if (matName === 'heel') heelMeshRef = m;
+          }
+        });
+        if (cuffMeshRef && legMeshRef) {
+          refineSockCuffLegSeam(cuffMeshRef, legMeshRef);
+        }
+        if (footMeshRef && toeMeshRef && heelMeshRef) {
+          refineSockFootToeHeelSeams(footMeshRef, toeMeshRef, heelMeshRef);
+        }
+        if (legMeshRef && footMeshRef) {
+          applyUnifiedSockBodyUvs(legMeshRef, footMeshRef, heelMeshRef);
+        }
 
         gltf.scene.traverse((child) => {
           if ((child as THREE.Mesh).isMesh) {
@@ -1010,7 +1164,7 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
             const posAttr = mesh.geometry.attributes.position;
             const uvAttr = mesh.geometry.attributes.uv;
 
-            if (posAttr && uvAttr && (name === 'cuff' || name === 'leg')) {
+            if (posAttr && uvAttr && name === 'cuff') {
               let minY = Infinity;
               let maxY = -Infinity;
               for (let i = 0; i < posAttr.count; i++) {
@@ -1026,45 +1180,14 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
                 uvAttr.setXY(i, u, vNorm);
               }
               uvAttr.needsUpdate = true;
-            } else if (posAttr && uvAttr && name === 'foot') {
-              let minU3d = Infinity;
-              let maxU3d = -Infinity;
-              let minV3d = Infinity;
-              let maxV3d = -Infinity;
-              for (let i = 0; i < posAttr.count; i++) {
-                const x = posAttr.getX(i);
-                const y = posAttr.getY(i);
-                const z = posAttr.getZ(i);
-                const u3d = 0.48 * x - 0.74 * y - 0.47 * z;
-                const v3d = -0.68 * x - 0.66 * y + 0.32 * z;
-                if (u3d < minU3d) minU3d = u3d;
-                if (u3d > maxU3d) maxU3d = u3d;
-                if (v3d < minV3d) minV3d = v3d;
-                if (v3d > maxV3d) maxV3d = v3d;
-              }
-              const spanU3d = Math.max(0.001, maxU3d - minU3d);
-              const spanV3d = Math.max(0.001, maxV3d - minV3d);
-              for (let i = 0; i < uvAttr.count; i++) {
-                const x = posAttr.getX(i);
-                const y = posAttr.getY(i);
-                const z = posAttr.getZ(i);
-                const u3d = 0.48 * x - 0.74 * y - 0.47 * z;
-                const v3d = -0.68 * x - 0.66 * y + 0.32 * z;
-                const uNorm = Math.max(0.002, Math.min(0.998, (u3d - minU3d) / spanU3d));
-                const vNorm = Math.max(0.002, Math.min(0.998, (v3d - minV3d) / spanV3d));
-                uvAttr.setXY(i, uNorm, vNorm);
-              }
-              uvAttr.needsUpdate = true;
             }
 
             if (name === 'cuff') {
               mesh.material = cuffMat;
-            } else if (name === 'leg') {
+            } else if (name === 'leg' || name === 'foot') {
               mesh.material = legMat;
             } else if (name === 'heel') {
               mesh.material = heelMat;
-            } else if (name === 'foot') {
-              mesh.material = footMat;
             } else if (name === 'toe') {
               mesh.material = toeMat;
             }
@@ -1074,14 +1197,9 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
         scene.add(gltf.scene);
         gltf.scene.updateMatrixWorld(true);
         // Guardar la caja envolvente real de la caña para centrar la lupa exactamente sobre el logo
-        gltf.scene.traverse((child) => {
-          if ((child as THREE.Mesh).isMesh) {
-            const m = child as THREE.Mesh;
-            if (m.material === legMat) {
-              legBoundsRef.current = new THREE.Box3().setFromObject(m);
-            }
-          }
-        });
+        if (legMeshRef) {
+          legBoundsRef.current = new THREE.Box3().setFromObject(legMeshRef);
+        }
         setIsLoading(false);
         setLoadError(null);
 
@@ -1277,12 +1395,10 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       normalMapFootHeelToe?.dispose();
       normalMapCuffRib?.dispose();
       cuffTexture.dispose();
-      legTexture.dispose();
-      footTexture.dispose();
+      legTextureRef.current?.dispose();
       cuffMat.dispose();
       legMat.dispose();
       heelMat.dispose();
-      footMat.dispose();
       toeMat.dispose();
       if (renderer.domElement && container.contains(renderer.domElement)) {
         container.removeChild(renderer.domElement);
@@ -1338,12 +1454,14 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
     const center = new THREE.Vector3();
     legBox.getCenter(center);
 
-    // Calcular altura del logo dentro de la caña usando logoRect (v=0 arriba, v=1 abajo)
+    // Calcular altura del logo dentro de la pierna usando logoRect (v=0 arriba, v=1 abajo de la pierna)
     let vLogo = 0.5;
     if (currentGrid?.logoRect) {
-      vLogo = currentGrid.logoRect.rowCenter / Math.max(1, currentGrid.height);
+      vLogo = currentGrid.logoRect.rowCenter / Math.max(1, currentGrid.legRows);
     } else if (currentGrid) {
-      vLogo = ((currentGrid.safeZone.minRow + currentGrid.safeZone.maxRow) * 0.5) / Math.max(1, currentGrid.height);
+      vLogo =
+        ((currentGrid.safeZone.minRow + currentGrid.safeZone.maxRow) * 0.5) /
+        Math.max(1, currentGrid.legRows);
     }
     const worldY = legBox.max.y - vLogo * (legBox.max.y - legBox.min.y);
 
@@ -1371,21 +1489,33 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
   // Al cambiar de paso (o pulsar Atrás/Siguiente), el calcetín vuelve solo a la vista de frente
   const setCameraPresetRef = useRef(setCameraPreset);
   setCameraPresetRef.current = setCameraPreset;
+  const setMoveLogoOpenRef = useRef(setMoveLogoOpen);
+  setMoveLogoOpenRef.current = setMoveLogoOpen;
   useEffect(() => {
     if (resetViewSignal && resetViewSignal > 0) {
       setLupaOpen(false);
+      setMoveLogoOpenRef.current(false);
       setCameraPresetRef.current('frente');
     }
   }, [resetViewSignal]);
+
+  useEffect(() => {
+    if (cameraFocusSignal && cameraFocusSignal.seq > 0) {
+      setLupaOpen(false);
+      setCameraPresetRef.current(cameraFocusSignal.preset);
+    }
+  }, [cameraFocusSignal]);
+
+  const canMoveLogo = Boolean(config.logo.url && !config.logo.allOver && onUpdateLogoTransform);
 
   return (
     <div
       data-testid="sock-viewer-card"
       className="relative w-full h-[380px] sm:h-[450px] md:h-[500px] rounded-3xl overflow-hidden bg-gradient-to-b from-[#D2DCE6] via-[#DCE5EE] to-[#B9C6D3] border border-slate-300/80 shadow-float select-none flex flex-col justify-between"
     >
-      {/* Top Overlay: View Presets, Lupa & Auto Rotate (se oculta cuando la lupa integrada está activa) */}
-      {!lupaOpen && (
-        <div className="absolute top-2.5 sm:top-4 left-2.5 sm:left-4 right-2.5 sm:right-4 z-20 flex items-center justify-between pointer-events-none gap-1.5 sm:gap-2">
+      {/* Top Overlay: View Presets, Mover logo, Lupa & Auto Rotate */}
+      {!lupaOpen && !isMoveLogoOpen && (
+        <div className="absolute top-2.5 sm:top-4 left-2.5 sm:left-4 right-2.5 sm:right-4 z-20 flex flex-wrap items-center justify-between pointer-events-none gap-1.5 sm:gap-2">
           {/* Camera Preset Buttons */}
           <div className="flex items-center gap-0.5 sm:gap-1 bg-petrol-dark/80 backdrop-blur-md p-1 rounded-2xl shadow-md border border-white/20 pointer-events-auto">
             {(['frente', 'lado', 'talon'] as PresetKey[]).map((key) => (
@@ -1394,7 +1524,7 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
                 type="button"
                 data-testid={`btn-preset-${key}`}
                 onClick={() => setCameraPreset(key)}
-                className={`px-2.5 sm:px-3 min-h-[38px] sm:min-h-[36px] text-[11px] sm:text-xs font-bold rounded-xl transition-all capitalize ${
+                className={`px-2 sm:px-3 min-h-[36px] text-[11px] sm:text-xs font-bold rounded-xl transition-all capitalize whitespace-nowrap ${
                   activePreset === key && !autoRotate
                     ? 'bg-yarn-mustard text-petrol-dark shadow-xs'
                     : 'text-white/90 hover:bg-white/10'
@@ -1405,19 +1535,39 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
             ))}
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 pointer-events-auto">
+          <div className="flex items-center gap-1 sm:gap-2 pointer-events-auto">
+            {canMoveLogo && (
+              <button
+                type="button"
+                data-testid="btn-move-logo"
+                onClick={() => {
+                  const pos = config.logoPosition || (config.logo.repeatBack ? 'both' : 'front');
+                  setCameraPreset(pos === 'back' ? 'talon' : 'frente');
+                  setLupaOpen(false);
+                  setMoveLogoOpen(true);
+                }}
+                className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 min-h-[40px] text-[11px] sm:text-xs font-bold rounded-2xl backdrop-blur-md transition-all shadow-md border bg-petrol-dark/85 text-white border-white/20 hover:bg-petrol-dark whitespace-nowrap"
+                aria-label="Mover y ajustar el tamaño del logo sobre el calcetín"
+              >
+                <Move className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-yarn-mustard flex-shrink-0" />
+                <span className="hidden sm:inline">Mover logo</span>
+                <span className="sm:hidden">Mover</span>
+              </button>
+            )}
+
             <button
               type="button"
               data-testid="btn-open-lupa"
               onClick={() => {
                 setCameraPreset('frente');
+                setMoveLogoOpen(false);
                 setLupaAnchor(computeLogoScreenAnchor());
                 setLupaOpen(true);
               }}
-              className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 min-h-[40px] sm:min-h-[40px] text-[11px] sm:text-xs font-bold rounded-2xl backdrop-blur-md transition-all shadow-md border bg-petrol-dark/80 text-white border-white/20 hover:bg-petrol-dark/95"
+              className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 min-h-[40px] text-[11px] sm:text-xs font-bold rounded-2xl backdrop-blur-md transition-all shadow-md border bg-petrol-dark/80 text-white border-white/20 hover:bg-petrol-dark/95 whitespace-nowrap"
               aria-label="Abrir la lupa para ver el tejido de cerca"
             >
-              <ZoomIn className="w-4 h-4 text-yarn-mustard" />
+              <ZoomIn className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-yarn-mustard flex-shrink-0" />
               <span>Lupa</span>
             </button>
 
@@ -1429,14 +1579,14 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
                 setAutoRotate(!autoRotate);
                 if (!autoRotate) setActivePreset(null);
               }}
-              className={`flex items-center gap-1.5 px-2.5 sm:px-3 min-h-[40px] sm:min-h-[40px] text-xs font-bold rounded-2xl backdrop-blur-md transition-all shadow-md border ${
+              className={`flex items-center gap-1.5 px-2.5 sm:px-3 min-h-[40px] text-xs font-bold rounded-2xl backdrop-blur-md transition-all shadow-md border whitespace-nowrap ${
                 autoRotate
                   ? 'bg-turquoise text-white border-turquoise shadow-glow'
                   : 'bg-petrol-dark/80 text-white/95 border-white/20 hover:bg-petrol-dark/95'
               }`}
               aria-label={autoRotate ? 'Pausar giro continuo' : 'Activar giro continuo'}
             >
-              <RotateCw className={`w-4 h-4 ${autoRotate ? 'animate-spin' : ''}`} />
+              <RotateCw className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${autoRotate ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Girar</span>
             </button>
           </div>
@@ -1486,8 +1636,17 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
         />
       )}
 
+      {isMoveLogoOpen && canMoveLogo && !lupaOpen && (
+        <InlineLogoMoveOverlay
+          config={config}
+          onUpdateLogoTransform={onUpdateLogoTransform}
+          onChangeLogoPosition={onChangeLogoPosition}
+          onClose={() => setMoveLogoOpen(false)}
+        />
+      )}
+
       {/* Bottom Overlay: Reset Front View Button & Drag hint */}
-      {!lupaOpen && (
+      {!lupaOpen && !isMoveLogoOpen && (
         <div className="absolute bottom-3 sm:bottom-4 left-3 sm:left-4 right-3 sm:right-4 z-20 flex items-center justify-between gap-2 pointer-events-none">
           <button
             type="button"

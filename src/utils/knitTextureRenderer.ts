@@ -98,21 +98,23 @@ function getVStitchMasks(cellW: number, cellH: number): { multMask: Float32Array
 }
 
 /**
- * Renderiza toda la cuadrícula KnitPixelGrid en un canvas de alta resolución
- * (múltiples píxeles por aguja) dibujando cada píxel como una puntada en V
- * real con relieve suave, sin cuadraditos planos.
+ * Renderiza una franja vertical [startRow, startRow + rowCount) de la cuadrícula
+ * KnitPixelGrid en un canvas dibujando cada píxel como una puntada en V real.
  */
-export function renderGridToKnitCanvas(
+export function renderGridSliceToKnitCanvas(
   grid: KnitPixelGrid,
   targetCanvas: HTMLCanvasElement,
+  startRow: number,
+  rowCount: number,
   compact = false
 ): void {
-  // Desktop: 6x6 px por puntada (~1008x1260 en 168 agujas); Móvil: 4x4 px (~672x840)
-  // Suficiente para ver el punto V nítido en el 3D; la Lupa renderiza aparte en vectorial puro.
+  // Desktop: 6x6 px por puntada; Móvil: 4x4 px por puntada
   const cellW = compact ? 4 : 6;
   const cellH = compact ? 4 : 6;
+  const safeStart = Math.max(0, Math.min(grid.height - 1, Math.floor(startRow)));
+  const safeCount = Math.max(1, Math.min(grid.height - safeStart, Math.floor(rowCount)));
   const outW = grid.width * cellW;
-  const outH = grid.height * cellH;
+  const outH = safeCount * cellH;
 
   if (targetCanvas.width !== outW || targetCanvas.height !== outH) {
     targetCanvas.width = outW;
@@ -122,10 +124,8 @@ export function renderGridToKnitCanvas(
   const ctx = targetCanvas.getContext('2d');
   if (!ctx) return;
 
-  // Reutilizar máscara cacheada de sombreado V-stitch para esta celda
   const { multMask, specMask } = getVStitchMasks(cellW, cellH);
 
-  // Pre-hornear 2 variantes sutiles de puntada por cada color de la paleta (máx. 6 colores)
   const paletteLen = Math.max(1, grid.palette.length);
   const tilesA: Uint32Array[] = new Array(paletteLen);
   const tilesB: Uint32Array[] = new Array(paletteLen);
@@ -135,8 +135,6 @@ export function renderGridToKnitCanvas(
     const tA = new Uint32Array(cellW * cellH);
     const tB = new Uint32Array(cellW * cellH);
 
-    // En colores muy oscuros levantamos ligeramente el contraste del relieve
-    // para que las puntadas se aprecien incluso sobre negro carbón.
     const luma = 0.299 * p.r + 0.587 * p.g + 0.114 * p.b;
     const darkLift = luma < 55 ? 0.55 : 0.28;
 
@@ -156,10 +154,10 @@ export function renderGridToKnitCanvas(
   const dst32 = new Uint32Array(imgData.data.buffer);
   const indices = grid.indices;
   const gW = grid.width;
-  const gH = grid.height;
 
-  for (let r = 0; r < gH; r++) {
-    const rowBaseY = r * cellH;
+  for (let localR = 0; localR < safeCount; localR++) {
+    const r = safeStart + localR;
+    const rowBaseY = localR * cellH;
     const gridRowOffset = r * gW;
 
     for (let c = 0; c < gW; c++) {
@@ -177,6 +175,19 @@ export function renderGridToKnitCanvas(
   }
 
   ctx.putImageData(imgData, 0, 0);
+}
+
+/**
+ * Renderiza toda la cuadrícula KnitPixelGrid en un canvas de alta resolución
+ * (múltiples píxeles por aguja) dibujando cada píxel como una puntada en V
+ * real con relieve suave, sin cuadraditos planos.
+ */
+export function renderGridToKnitCanvas(
+  grid: KnitPixelGrid,
+  targetCanvas: HTMLCanvasElement,
+  compact = false
+): void {
+  renderGridSliceToKnitCanvas(grid, targetCanvas, 0, grid.height, compact);
 }
 
 /**

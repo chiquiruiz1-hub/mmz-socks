@@ -9,6 +9,19 @@ export interface MaterialOption {
 }
 
 export type NeedleCount = 168 | 200;
+export type SockSize = '36-40' | '41-46';
+export type FullDesignMode = 'none' | 'full' | 'repeat';
+export type RepeatDensity = 'small' | 'medium' | 'large';
+
+export interface FullSockDesignConfig {
+  mode: FullDesignMode;
+  url: string | null;
+  fileName?: string;
+  sourceWidth?: number;
+  sourceHeight?: number;
+  repeatDensity?: RepeatDensity;
+  staggered?: boolean;
+}
 
 export interface SockConfig {
   cuffColor: string;
@@ -16,16 +29,18 @@ export interface SockConfig {
   footColor: string;
   heelToeColor: string; // Color selectable from yarn palette; geometry/shape/position are fixed
   needleCount?: NeedleCount; // 168 by default; 200 provisional
+  sockSize?: SockSize; // '36-40' (~390 rows) or '41-46' (~450 rows)
   maxColors?: number; // 2..6 max inks allowed in the design grid
   cleanEdges?: boolean; // Despeckle & fringe cleanup on logo pixels
   logoColorOverrides?: Record<string, string>; // Map original TecnoYarn code -> user-selected hex
+  fullDesign?: FullSockDesignConfig;
   logo: {
     url: string | null;
-    scale: number; // 0.4 to 1.4
-    yPos: number; // 0.1 to 0.8
-    rotation: number; // -180 to 180 degrees
+    scale: number; // 0.4 to 1.5
+    yPos: number; // 0.05 to 0.95
+    rotation: number; // -90 to 90 degrees
     repeatBack: boolean;
-    allOver?: boolean; // diseño repetido por todo el calcetín
+    allOver?: boolean; // legado: repetido por todo el calcetín
   };
   material: MaterialType;
   quantity: number;
