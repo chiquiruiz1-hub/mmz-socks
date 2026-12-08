@@ -37,7 +37,9 @@ import {
 } from '../../data/yarnPalette';
 import {
   KnitPixelGrid,
-  MAX_MACHINE_INKS
+  MAX_MACHINE_INKS,
+  MAX_INKS_PER_ROW,
+  formatRowRanges
 } from '../../utils/knitPixelEngine';
 import { downloadMachineDesignFiles } from '../../utils/bmpExport';
 import {
@@ -350,8 +352,8 @@ export const ConfiguratorSection: React.FC<ConfiguratorSectionProps> = ({
     footColor: '#FFFFFF',
     heelToeColor: DEFAULT_HEEL_TOE_COLOR,
     needleCount: 168,
-    sockSize: '41-46',
-    maxColors: 6,
+    sockSize: '41-45',
+    maxColors: MAX_MACHINE_INKS,
     cleanEdges: true,
     logoColorOverrides: {},
     customCuff: true,
@@ -654,7 +656,7 @@ export const ConfiguratorSection: React.FC<ConfiguratorSectionProps> = ({
             ? ((result.width === 200 ? 200 : 168) as NeedleCount)
             : prev.needleCount,
           sockSize:
-            result.recommendedMode === 'full' ? result.recommendedSize : prev.sockSize || '41-46',
+            result.recommendedMode === 'full' ? result.recommendedSize : prev.sockSize || '41-45',
           ...(isSampleLogo
             ? {
                 logoColorOverrides: {},
@@ -827,7 +829,7 @@ export const ConfiguratorSection: React.FC<ConfiguratorSectionProps> = ({
         liveSnap
       );
       setBmpNotice(
-        `Descargado ${bmpFilename} (8 bits, ${knitGrid.width}×${knitGrid.height} px) y vista previa PNG · Tintas TecnoYarn: ${colorCodes.join(', ')} · Talón/puntera: ${heelToeLabel}.`
+        `Descargado ${bmpFilename} (8 bits, ${knitGrid.width}×${knitGrid.height} px · ${knitGrid.totalInks}/${MAX_MACHINE_INKS} tintas en total, máx. ${MAX_INKS_PER_ROW}/vuelta) y vista previa PNG · Tintas TecnoYarn: ${colorCodes.join(', ')} · Talón/puntera: ${heelToeLabel}.`
       );
     } catch (err) {
       console.error('Error al generar el diseño BMP:', err);
@@ -842,7 +844,7 @@ export const ConfiguratorSection: React.FC<ConfiguratorSectionProps> = ({
   const logoPos = config.logoPosition || 'front';
   const knittedText = config.knittedText!;
   const activeNeedles: NeedleCount = config.needleCount === 200 ? 200 : 168;
-  const activeSockSize: SockSize = config.sockSize === '36-40' ? '36-40' : '41-46';
+  const activeSockSize: SockSize = config.sockSize === '36-40' ? '36-40' : '41-45';
   const fullDesign = config.fullDesign || {
     mode: 'none',
     url: null,
@@ -850,7 +852,10 @@ export const ConfiguratorSection: React.FC<ConfiguratorSectionProps> = ({
     staggered: true
   };
   const hasFullDesignActive = Boolean(fullDesign.url && fullDesign.mode !== 'none');
-  const maxColorsSetting = Math.max(2, Math.min(MAX_MACHINE_INKS, config.maxColors ?? 6));
+  const maxColorsSetting = Math.max(
+    2,
+    Math.min(MAX_MACHINE_INKS, config.maxColors ?? MAX_MACHINE_INKS)
+  );
   const cleanEdgesEnabled = config.cleanEdges ?? true;
   const activeInksCount = knitGrid ? knitGrid.totalInks : 1;
   const logoParts = knitGrid?.logoParts || [];
@@ -1044,8 +1049,8 @@ export const ConfiguratorSection: React.FC<ConfiguratorSectionProps> = ({
                     </span>
                     <div className="grid grid-cols-2 gap-2">
                       {([
-                        { id: '36-40' as SockSize, label: 'Talla 36–40', sub: '168 × 390 px' },
-                        { id: '41-46' as SockSize, label: 'Talla 41–46', sub: '168 × 450 px' }
+                        { id: '36-40' as SockSize, label: 'Talla 36–40', sub: '168 × 389 px' },
+                        { id: '41-45' as SockSize, label: 'Talla 41–45', sub: '168 × 454 px' }
                       ]).map((sz) => (
                         <button
                           key={sz.id}
@@ -1323,7 +1328,7 @@ export const ConfiguratorSection: React.FC<ConfiguratorSectionProps> = ({
                         data-testid="grid-dimensions-badge"
                         className="px-2.5 py-0.5 rounded-full bg-white border border-slate-200 text-[11px] font-bold text-petrol"
                       >
-                        {knitGrid.width} × {knitGrid.height} px · {activeInksCount}/6 colores
+                        {knitGrid.width} × {knitGrid.height} px · {activeInksCount}/{MAX_MACHINE_INKS} colores (máx. {MAX_INKS_PER_ROW}/vuelta)
                       </span>
                     )}
                   </div>
@@ -1359,8 +1364,43 @@ export const ConfiguratorSection: React.FC<ConfiguratorSectionProps> = ({
                   </label>
 
                   <p className="text-[11px] text-slate-600 leading-snug">
-                    Acepta BMP completos de {activeNeedles} px de ancho (ej. 168×390 o 168×450) píxel por aguja sin recortar, o cualquier dibujo sencillo para repetir por todo el calcetín.
+                    Acepta BMP completos de {activeNeedles} px de ancho (ej. 168×389 o 168×454) píxel por aguja sin recortar, o cualquier dibujo sencillo para repetir por todo el calcetín.
                   </p>
+
+                  {knitGrid?.rowColorLimit.preservedOriginalPixels &&
+                    (knitGrid.rowColorLimit.exceededRows.length > 0 ||
+                      knitGrid.totalInks > MAX_MACHINE_INKS) && (
+                      <div
+                        data-testid="factory-row-limit-warning"
+                        role="alert"
+                        className="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 flex items-start gap-2 text-xs leading-snug"
+                      >
+                        <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
+                        <div className="space-y-1">
+                          <p className="font-bold">
+                            Diseño de fábrica cargado sin modificar ni un píxel.
+                          </p>
+                          {knitGrid.rowColorLimit.exceededRows.length > 0 && (
+                            <p>
+                              <strong>{knitGrid.rowColorLimit.exceededRows.length}</strong>{' '}
+                              {knitGrid.rowColorLimit.exceededRows.length === 1
+                                ? 'vuelta supera'
+                                : 'vueltas superan'}{' '}
+                              el máximo de {MAX_INKS_PER_ROW} colores por vuelta (máximo detectado:{' '}
+                              {knitGrid.rowColorLimit.maxInksInAnyRow}). Vueltas:{' '}
+                              <strong>{formatRowRanges(knitGrid.rowColorLimit.exceededRows)}</strong>.
+                            </p>
+                          )}
+                          {knitGrid.totalInks > MAX_MACHINE_INKS && (
+                            <p>
+                              El archivo usa <strong>{knitGrid.totalInks}</strong> colores en total
+                              (la máquina admite hasta {MAX_MACHINE_INKS} en total, {MAX_INKS_PER_ROW}{' '}
+                              por vuelta).
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    )}
 
                   {fullDesignError && (
                     <div
@@ -1663,15 +1703,28 @@ export const ConfiguratorSection: React.FC<ConfiguratorSectionProps> = ({
                   </div>
                 )}
 
-                {/* Aviso amable si el diseño o logo superaba los 6 colores */}
-                {(config.logo.url || hasFullDesignActive) && knitGrid?.colorsReducedByLimit && (
-                  <div
-                    data-testid="color-limit-notice"
-                    className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-950 text-xs leading-snug"
-                  >
-                    Tu diseño tenía muchos colores; lo hemos adaptado automáticamente al máximo de 6 colores para que quede limpio al tejer.
-                  </div>
-                )}
+                {/* Aviso amable si el diseño o logo superaba los límites (hasta 10 en total, 6 por vuelta) */}
+                {(config.logo.url || hasFullDesignActive) &&
+                  knitGrid &&
+                  !knitGrid.rowColorLimit.preservedOriginalPixels &&
+                  (knitGrid.colorsReducedByLimit || knitGrid.rowColorLimit.adjustedRowCount > 0) && (
+                    <div
+                      data-testid="color-limit-notice"
+                      className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-950 text-xs leading-snug space-y-1"
+                    >
+                      {knitGrid.colorsReducedByLimit && (
+                        <p>
+                          Tu diseño superaba el límite de colores; lo hemos adaptado automáticamente (hasta {MAX_MACHINE_INKS} en total, {MAX_INKS_PER_ROW} por vuelta) para que quede limpio al tejer.
+                        </p>
+                      )}
+                      {knitGrid.rowColorLimit.adjustedRowCount > 0 && (
+                        <p>
+                          En <strong>{knitGrid.rowColorLimit.adjustedRowCount}</strong>{' '}
+                          {knitGrid.rowColorLimit.adjustedRowCount === 1 ? 'vuelta' : 'vueltas'} se superaban los {MAX_INKS_PER_ROW} colores por vuelta y hemos ajustado los menos usados al color permitido más parecido (límite: hasta {MAX_MACHINE_INKS} en total, {MAX_INKS_PER_ROW} por vuelta).
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                 {/* Ajustes sencillos del logo (mover, tamaño, delante/detrás y fondo) */}
                 {config.logo.url && !config.logo.allOver && (
@@ -2048,7 +2101,7 @@ export const ConfiguratorSection: React.FC<ConfiguratorSectionProps> = ({
                     <span className="inline-flex items-center gap-2">
                       <Cpu className="w-4 h-4 text-petrol" />
                       <span>
-                        Opciones para la fábrica · {knitGrid ? `${knitGrid.width}×${knitGrid.height}` : `${activeNeedles} agujas`} · {activeInksCount}/{MAX_MACHINE_INKS} colores
+                        Opciones para la fábrica · {knitGrid ? `${knitGrid.width}×${knitGrid.height}` : `${activeNeedles} agujas`} · {activeInksCount}/{MAX_MACHINE_INKS} tintas (máx. {MAX_INKS_PER_ROW}/vuelta)
                       </span>
                     </span>
                     {showFactoryOptions ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
@@ -2067,9 +2120,40 @@ export const ConfiguratorSection: React.FC<ConfiguratorSectionProps> = ({
                           data-testid="machine-inks-badge"
                           className="px-2.5 py-1 rounded-full bg-white/10 border border-white/15 font-bold"
                         >
-                          <span className="text-yarn-mustard">{activeInksCount}</span> / {MAX_MACHINE_INKS} tintas
+                          <span className="text-yarn-mustard">{activeInksCount}</span> / {MAX_MACHINE_INKS} tintas · máx. {MAX_INKS_PER_ROW}/vuelta
                         </span>
                       </div>
+
+                      {knitGrid?.rowColorLimit.preservedOriginalPixels &&
+                        (knitGrid.rowColorLimit.exceededRows.length > 0 ||
+                          knitGrid.totalInks > MAX_MACHINE_INKS) && (
+                          <div
+                            data-testid="factory-panel-row-limit-warning"
+                            role="alert"
+                            className="p-3 rounded-xl bg-amber-500/15 border border-amber-400/50 text-amber-100 text-[11px] leading-snug space-y-1"
+                          >
+                            <p className="font-bold text-amber-300">
+                              BMP completo intacto (sin modificar píxeles):
+                            </p>
+                            {knitGrid.rowColorLimit.exceededRows.length > 0 && (
+                              <p>
+                                {knitGrid.rowColorLimit.exceededRows.length}{' '}
+                                {knitGrid.rowColorLimit.exceededRows.length === 1
+                                  ? 'vuelta supera'
+                                  : 'vueltas superan'}{' '}
+                                los {MAX_INKS_PER_ROW} colores (máx. detectado:{' '}
+                                {knitGrid.rowColorLimit.maxInksInAnyRow}). Vueltas:{' '}
+                                {formatRowRanges(knitGrid.rowColorLimit.exceededRows)}.
+                              </p>
+                            )}
+                            {knitGrid.totalInks > MAX_MACHINE_INKS && (
+                              <p>
+                                Total de colores del archivo: {knitGrid.totalInks} (máquina: hasta{' '}
+                                {MAX_MACHINE_INKS} en total, {MAX_INKS_PER_ROW} por vuelta).
+                              </p>
+                            )}
+                          </div>
+                        )}
 
                       {/* Selector 168 / 200 agujas */}
                       <div className="space-y-1.5">
@@ -2102,8 +2186,8 @@ export const ConfiguratorSection: React.FC<ConfiguratorSectionProps> = ({
                         </span>
                         <div className="grid grid-cols-2 gap-2">
                           {([
-                            { id: '36-40' as SockSize, label: '36–40 (~390 filas)' },
-                            { id: '41-46' as SockSize, label: '41–46 (~450 filas)' }
+                            { id: '36-40' as SockSize, label: '36–40 (389 filas)' },
+                            { id: '41-45' as SockSize, label: '41–45 (454 filas)' }
                           ]).map((sz) => (
                             <button
                               key={sz.id}
@@ -2122,13 +2206,13 @@ export const ConfiguratorSection: React.FC<ConfiguratorSectionProps> = ({
                         </div>
                       </div>
 
-                      {/* Máximo de tintas 2..6 */}
+                      {/* Máximo de tintas 2..10 en total (máx. 6 por vuelta) */}
                       <div className="space-y-1.5">
                         <span className="text-slate-300 font-semibold block">
-                          Máximo de tintas (2 a 6):
+                          Máximo de tintas (2 a 10 en total · máx. 6 por vuelta):
                         </span>
                         <div className="grid grid-cols-5 gap-1.5">
-                          {[2, 3, 4, 5, 6].map((n) => (
+                          {[2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
                             <button
                               key={n}
                               type="button"
@@ -2395,6 +2479,13 @@ export const ConfiguratorSection: React.FC<ConfiguratorSectionProps> = ({
                       <p className="text-slate-600">
                         Color: <strong>{getFriendlyColorName(config.legColor)}</strong> · Talón y puntera:{' '}
                         <strong>{getFriendlyColorName(config.heelToeColor)}</strong>
+                      </p>
+                      <p className="text-slate-600">
+                        Talla: <strong>{activeSockSize.replace('-', '–')}</strong> ·{' '}
+                        <strong>
+                          {activeInksCount}/{MAX_MACHINE_INKS}
+                        </strong>{' '}
+                        tintas (máx. {MAX_INKS_PER_ROW}/vuelta)
                       </p>
                       <p className="font-extrabold text-turquoise text-sm">
                         {pricing.pricePerPair.toFixed(2).replace('.', ',')} €/par · Total{' '}

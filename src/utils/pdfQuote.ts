@@ -540,21 +540,31 @@ export async function generateAndDownloadQuotePdf({
 
   specY += 9.8;
 
+  const activeSize = config.sockSize === '36-40' ? '36–40' : '41–45';
+  const activeNeedles = config.needleCount === 200 ? 200 : 168;
+
   const inksSummary =
     machineInks && machineInks.length > 0
-      ? ` · Carta TecnoYarn: ${machineInks.map((m) => `${m.code} ${m.name}`).join(', ')}`
+      ? ` · Carta TecnoYarn: ${
+          machineInks.length > 6
+            ? machineInks.map((m) => m.code).join(', ')
+            : machineInks.map((m) => `${m.code} ${m.name}`).join(', ')
+        }`
       : '';
 
   drawSpecRow(
     'Hilaturas activas:',
     `${pricing.totalColorsCount} ${
       pricing.totalColorsCount === 1 ? 'color de hilo' : 'colores de hilo'
-    } (hasta 2 colores incluidos)${inksSummary}`
+    } (hasta 10 en total, 6 por vuelta · hasta 2 incluidos)${inksSummary}`
   );
   drawSpecRow('Motivo tejido:', patternText);
   drawSpecRow('Logotipo:', logoText);
   drawSpecRow('Texto tejido:', knittedTextDesc);
-  drawSpecRow('Cantidad:', `${pricing.quantity.toLocaleString('es-ES')} pares`);
+  drawSpecRow(
+    'Cantidad:',
+    `${pricing.quantity.toLocaleString('es-ES')} pares · Talla ${activeSize} (${activeNeedles} agujas)`
+  );
 
   // =========================================================================
   // 3. TABLA DEL PRESUPUESTO (Modelo, Colores, Motivos/Logo, Cantidad, Precio/par, Subtotal, IVA 21%, Total)

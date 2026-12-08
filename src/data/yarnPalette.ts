@@ -8,7 +8,7 @@
  * código de carta (E1 .. E907).
  *
  * Única fuente de verdad para:
- *  - Tintas del dibujo / logo (máx. 6 tintas)
+ *  - Tintas del dibujo / logo (hasta 10 tintas en total, máx. 6 por vuelta)
  *  - Color de talón y puntera (forma y posición fijas)
  *  - Paleta exacta del archivo BMP de 8 bits
  */

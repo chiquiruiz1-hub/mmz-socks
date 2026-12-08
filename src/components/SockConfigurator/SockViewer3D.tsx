@@ -5,7 +5,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RotateCw, Eye, Sparkles, AlertCircle, RefreshCw, ZoomIn, X, Move, RotateCcw } from 'lucide-react';
 import { ExtendedSockConfig, LogoPosition } from '../../utils/pricing';
 import { DEFAULT_HEEL_TOE_COLOR } from '../../data/yarnPalette';
-import { buildKnitPixelGrid, KnitPixelGrid } from '../../utils/knitPixelEngine';
+import { buildKnitPixelGrid, KnitPixelGrid, MAX_MACHINE_INKS } from '../../utils/knitPixelEngine';
 import {
   refineSockCuffLegSeam,
   refineSockFootToeHeelSeams,
@@ -745,8 +745,8 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
         footColor: config.footColor,
         heelToeColor: config.heelToeColor,
         needleCount: config.needleCount ?? 168,
-        sockSize: config.sockSize ?? '41-46',
-        maxColors: config.maxColors ?? 6,
+        sockSize: config.sockSize ?? '41-45',
+        maxColors: config.maxColors ?? MAX_MACHINE_INKS,
         cleanEdges: config.cleanEdges ?? true,
         logoColorOverrides: config.logoColorOverrides,
         fullDesign: config.fullDesign,
@@ -1275,7 +1275,7 @@ export const SockViewer3D: React.FC<SockViewer3DProps> = ({
       legTextureRef,
       config.legColor,
       168 * quality.legCellPx,
-      450 * quality.legCellPx
+      454 * quality.legCellPx
     );
 
     // 9. Materiales físicos de algodón tejido (MeshPhysicalMaterial con sheen, relieve PBR y rugosidad real)

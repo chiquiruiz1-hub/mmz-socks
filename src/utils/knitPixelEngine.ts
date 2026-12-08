@@ -5,12 +5,13 @@ import {
   findNearestTecnoYarnByHex,
 } from '../data/yarnPalette';
 
-export const MAX_MACHINE_INKS = 6;
+export const MAX_MACHINE_INKS = 10;
+export const MAX_INKS_PER_ROW = 6;
 export const MIN_USER_INKS = 2;
 
 export const SOCK_SIZE_ROWS: Record<SockSize, number> = {
-  '36-40': 390,
-  '41-46': 450,
+  '36-40': 389,
+  '41-45': 454,
 };
 
 // Márgenes de seguridad en la pierna para no invadir puño (arriba) ni talón/pie (abajo)
@@ -43,18 +44,26 @@ export interface LogoColorPart {
   hex: string;
 }
 
+export interface RowColorLimitInfo {
+  maxPerRow: number; // 6 (MAX_INKS_PER_ROW)
+  maxInksInAnyRow: number; // Máximo de tintas distintas en una misma vuelta
+  exceededRows: number[]; // Filas (1-based) que superan las 6 tintas (solo en BMP completo sin modificar)
+  adjustedRowCount: number; // Nº de vueltas ajustadas automáticamente (en diseños del diseñador)
+  preservedOriginalPixels: boolean; // True si es un diseño completo cargado de ancho exacto sin modificar píxeles
+}
+
 export interface KnitPixelGrid {
   width: NeedleCount; // 168 o 200 agujas (1 píxel = 1 aguja)
-  height: number; // filas totales (pierna + pie, p. ej. 390, 450, 386, 453)
+  height: number; // filas totales (pierna + pie, p. ej. 389, 454, o altura del BMP)
   legRows: number; // filas de la pierna (0 .. legRows - 1)
   footRows: number; // filas del pie hasta la puntera (legRows .. height - 1)
   sockSize: SockSize;
   hasFullDesign: boolean;
   fullDesignMode: FullDesignMode;
-  indices: Uint8Array; // longitud = width * height, valores 0..5
-  palette: KnitPaletteEntry[]; // longitud 1..6 (NUNCA > 6)
-  totalInks: number; // tintas realmente usadas (1..6)
-  maxAllowedInks: number; // límite seleccionado por el usuario (2..6)
+  indices: Uint8Array; // longitud = width * height, índices de paleta
+  palette: KnitPaletteEntry[]; // longitud 1..10 en diseñador (o hasta 256 en BMP completo sin modificar)
+  totalInks: number; // tintas realmente usadas (1..10 en diseñador)
+  maxAllowedInks: number; // límite seleccionado por el usuario (2..10)
   safeZone: {
     minRow: number;
     maxRow: number;
@@ -68,7 +77,8 @@ export interface KnitPixelGrid {
   hasLogo: boolean;
   smallDetailWarning: SmallDetailWarning;
   logoParts: LogoColorPart[]; // Partes de color editables del logo
-  colorsReducedByLimit: boolean; // True si el diseño o logo superaba el límite de 6 tintas
+  colorsReducedByLimit: boolean; // True si el diseño o logo superaba el límite total de tintas
+  rowColorLimit: RowColorLimitInfo;
 }
 
 export function hexToRgb(hex: string): [number, number, number] {
@@ -704,13 +714,172 @@ function analyzeSmallLogoDetails(
 }
 
 /**
+ * Ajusta automáticamente cada vuelta (fila) que supere `maxPerRow` tintas:
+ * conserva los `maxPerRow` colores más usados en esa vuelta y sustituye los
+ * menos usados por el color permitido más parecido de esa misma vuelta.
+ */
+export function enforceMaxInksPerRow(
+  indices: Uint8Array,
+  width: number,
+  height: number,
+  paletteRgb: [number, number, number][],
+  maxPerRow = MAX_INKS_PER_ROW
+): { adjustedRowCount: number; maxInksInAnyRow: number } {
+  if (width <= 0 || height <= 0 || maxPerRow <= 0) {
+    return { adjustedRowCount: 0, maxInksInAnyRow: 0 };
+  }
+
+  const rowCounts = new Int32Array(Math.max(256, paletteRgb.length));
+  let adjustedRowCount = 0;
+  let maxInksInAnyRow = 0;
+
+  for (let r = 0; r < height; r++) {
+    const rowStart = r * width;
+    const present: number[] = [];
+
+    for (let c = 0; c < width; c++) {
+      const idx = indices[rowStart + c];
+      if (rowCounts[idx] === 0) {
+        present.push(idx);
+      }
+      rowCounts[idx]++;
+    }
+
+    if (present.length <= maxPerRow) {
+      if (present.length > maxInksInAnyRow) {
+        maxInksInAnyRow = present.length;
+      }
+      for (let i = 0; i < present.length; i++) {
+        rowCounts[present[i]] = 0;
+      }
+      continue;
+    }
+
+    // Ordenar colores presentes en la vuelta por frecuencia descendente
+    present.sort((a, b) => rowCounts[b] - rowCounts[a] || a - b);
+
+    const allowed = present.slice(0, maxPerRow);
+    const excess = present.slice(maxPerRow);
+    const remapRow = new Map<number, number>();
+
+    for (const exIdx of excess) {
+      const exRgb = paletteRgb[exIdx];
+      let bestAllowed = allowed[0];
+      if (exRgb) {
+        let bestDist = Infinity;
+        for (const alIdx of allowed) {
+          const alRgb = paletteRgb[alIdx];
+          if (!alRgb) continue;
+          const d = colorDistSq(exRgb[0], exRgb[1], exRgb[2], alRgb[0], alRgb[1], alRgb[2]);
+          if (d < bestDist) {
+            bestDist = d;
+            bestAllowed = alIdx;
+          }
+        }
+      }
+      remapRow.set(exIdx, bestAllowed);
+    }
+
+    for (let c = 0; c < width; c++) {
+      const idx = indices[rowStart + c];
+      const replacement = remapRow.get(idx);
+      if (replacement !== undefined) {
+        indices[rowStart + c] = replacement;
+      }
+    }
+
+    for (let i = 0; i < present.length; i++) {
+      rowCounts[present[i]] = 0;
+    }
+
+    adjustedRowCount++;
+    if (maxPerRow > maxInksInAnyRow) {
+      maxInksInAnyRow = maxPerRow;
+    }
+  }
+
+  return { adjustedRowCount, maxInksInAnyRow };
+}
+
+/**
+ * Analiza cuántas tintas distintas tiene cada vuelta (fila) sin modificar ni un píxel.
+ * Devuelve las filas 1-based que superan `maxPerRow` y el máximo encontrado.
+ */
+export function analyzeInksPerRow(
+  indices: Uint8Array,
+  width: number,
+  height: number,
+  maxPerRow = MAX_INKS_PER_ROW
+): { exceededRows: number[]; maxInksInAnyRow: number } {
+  if (width <= 0 || height <= 0) {
+    return { exceededRows: [], maxInksInAnyRow: 0 };
+  }
+
+  const seenStamp = new Int32Array(256);
+  const exceededRows: number[] = [];
+  let maxInksInAnyRow = 0;
+
+  for (let r = 0; r < height; r++) {
+    const stamp = r + 1;
+    const rowStart = r * width;
+    let distinct = 0;
+
+    for (let c = 0; c < width; c++) {
+      const idx = indices[rowStart + c];
+      if (seenStamp[idx] !== stamp) {
+        seenStamp[idx] = stamp;
+        distinct++;
+      }
+    }
+
+    if (distinct > maxInksInAnyRow) {
+      maxInksInAnyRow = distinct;
+    }
+    if (distinct > maxPerRow) {
+      exceededRows.push(r + 1);
+    }
+  }
+
+  return { exceededRows, maxInksInAnyRow };
+}
+
+/**
+ * Formatea una lista de números de fila en rangos legibles (p. ej. "10–12, 20, 45–46").
+ */
+export function formatRowRanges(rows: number[], maxSegments = 20): string {
+  if (!rows || rows.length === 0) return '';
+  const sorted = Array.from(new Set(rows)).sort((a, b) => a - b);
+  const segments: string[] = [];
+
+  let start = sorted[0];
+  let prev = sorted[0];
+
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i];
+    if (cur === prev + 1) {
+      prev = cur;
+    } else {
+      segments.push(start === prev ? `${start}` : `${start}–${prev}`);
+      start = cur;
+      prev = cur;
+    }
+  }
+  segments.push(start === prev ? `${start}` : `${start}–${prev}`);
+
+  if (segments.length > maxSegments) {
+    return `${segments.slice(0, maxSegments).join(', ')} y ${segments.length - maxSegments} tramos más`;
+  }
+  return segments.join(', ');
+}
+
+/**
  * Construye la cuadrícula real de píxeles de TODO el calcetín (pierna + pie hasta puntera).
  * Puño, talón y puntera son siempre color liso fuera de esta cuadrícula.
  * Única fuente de verdad para:
  *  - Textura 3D de punto tejido (pierna + pie)
  *  - Lupa de alta nitidez
  *  - Archivo BMP de 8 bits para la máquina (1 píxel = 1 aguja)
- *  - Contador de tintas (máximo 6 colores)
+ *  - Contador de tintas (hasta 10 colores en total, máximo 6 por vuelta)
  */
 export function buildKnitPixelGrid(
   config: ExtendedSockConfig,
@@ -718,7 +887,7 @@ export function buildKnitPixelGrid(
   fullDesignImg: HTMLImageElement | null = null
 ): KnitPixelGrid {
   const width: NeedleCount = config.needleCount === 200 ? 200 : 168;
-  const sockSize: SockSize = config.sockSize === '36-40' ? '36-40' : '41-46';
+  const sockSize: SockSize = config.sockSize === '36-40' ? '36-40' : '41-45';
   const maxAllowedInks = Math.max(
     MIN_USER_INKS,
     Math.min(MAX_MACHINE_INKS, Math.round(config.maxColors ?? MAX_MACHINE_INKS))
@@ -750,15 +919,17 @@ export function buildKnitPixelGrid(
       activeFullDesignImg.naturalWidth > 0
   );
 
-  // Altura total (pierna + pie): exacta al BMP si tiene ancho 168/200 y modo 'full', o según talla (390 / 450)
-  let height: number;
-  if (
+  const isExactFactoryFullDesign = Boolean(
     hasFullDesign &&
-    fullDesignMode === 'full' &&
-    activeFullDesignImg &&
-    activeFullDesignImg.naturalWidth === width &&
-    activeFullDesignImg.naturalHeight >= 240
-  ) {
+      fullDesignMode === 'full' &&
+      activeFullDesignImg &&
+      activeFullDesignImg.naturalWidth === width &&
+      activeFullDesignImg.naturalHeight >= 240
+  );
+
+  // Altura total (pierna + pie): exacta al BMP si tiene ancho 168/200 y modo 'full', o según talla (389 / 454)
+  let height: number;
+  if (isExactFactoryFullDesign && activeFullDesignImg) {
     height = activeFullDesignImg.naturalHeight;
   } else {
     const baseRows168 = SOCK_SIZE_ROWS[sockSize];
@@ -994,6 +1165,7 @@ export function buildKnitPixelGrid(
   };
 
   let colorsReducedByLimit = false;
+  let preservedOriginalPixels = false;
 
   // =========================================================================
   // 1) FONDO DEL CALCETÍN ENTERO (pierna + pie hasta la puntera)
@@ -1015,54 +1187,112 @@ export function buildKnitPixelGrid(
         }
         const hasTransparency = transparentCount > width * height * 0.02;
 
-        const probeColors = quantizeLogoColors(
-          imgData,
-          maxAllowedInks + 2,
-          128,
-          0.0015,
-          2200
-        );
-        const maxDesignSlots = hasTransparency ? Math.max(1, maxAllowedInks - 1) : maxAllowedInks;
-        if (probeColors.length > maxDesignSlots) {
-          colorsReducedByLimit = true;
-        }
-
-        const quantized = quantizeLogoColors(
-          imgData,
-          maxDesignSlots,
-          128,
-          0.0015,
-          2200
-        );
-
-        let mappedIndices: number[];
-        if (!hasTransparency && quantized.length > 0) {
-          resetPaletteFromDesignColors(quantized);
-          mappedIndices = quantized.map((_, idx) => idx);
-        } else {
-          mappedIndices = quantized.map((rgb) => findOrAddColor(rgb, 250, true));
-        }
-
-        const totalPx = width * height;
-        for (let i = 0; i < totalPx; i++) {
-          const a = px[i * 4 + 3];
-          if (hasTransparency && a < 128) {
-            indices[i] = 0;
-            continue;
-          }
-          const r = px[i * 4];
-          const g = px[i * 4 + 1];
-          const b = px[i * 4 + 2];
-          let bestIdx = mappedIndices[0] ?? 0;
-          let bestDist = Infinity;
-          for (let ci = 0; ci < quantized.length; ci++) {
-            const d = colorDistSq(r, g, b, quantized[ci][0], quantized[ci][1], quantized[ci][2]);
-            if (d < bestDist) {
-              bestDist = d;
-              bestIdx = mappedIndices[ci];
+        let handledExactFactory = false;
+        if (isExactFactoryFullDesign && !hasTransparency) {
+          const totalPx = width * height;
+          const exactColorMap = new Map<number, { r: number; g: number; b: number; count: number }>();
+          let tooManyUniqueColors = false;
+          for (let i = 0; i < totalPx; i++) {
+            const r = px[i * 4];
+            const g = px[i * 4 + 1];
+            const b = px[i * 4 + 2];
+            const key = (r << 16) | (g << 8) | b;
+            const existing = exactColorMap.get(key);
+            if (existing) {
+              existing.count++;
+            } else {
+              if (exactColorMap.size >= 256) {
+                tooManyUniqueColors = true;
+                break;
+              }
+              exactColorMap.set(key, { r, g, b, count: 1 });
             }
           }
-          indices[i] = bestIdx;
+
+          if (!tooManyUniqueColors && exactColorMap.size > 0) {
+            const sortedColors = Array.from(exactColorMap.entries()).sort(
+              (a, b) => b[1].count - a[1].count
+            );
+            paletteEntries.length = 0;
+            paletteRgb.length = 0;
+            const keyToIndex = new Map<number, number>();
+
+            for (let idx = 0; idx < sortedColors.length; idx++) {
+              const [key, col] = sortedColors[idx];
+              const snapped = findNearestTecnoYarnColor(col.r, col.g, col.b);
+              paletteEntries.push({
+                code: snapped.code,
+                name: snapped.name,
+                hex: rgbToHex(col.r, col.g, col.b),
+                r: col.r,
+                g: col.g,
+                b: col.b,
+              });
+              paletteRgb.push([col.r, col.g, col.b]);
+              keyToIndex.set(key, idx);
+            }
+
+            for (let i = 0; i < totalPx; i++) {
+              const key = (px[i * 4] << 16) | (px[i * 4 + 1] << 8) | px[i * 4 + 2];
+              indices[i] = keyToIndex.get(key) ?? 0;
+            }
+
+            hasInitializedFromFullDesign = true;
+            preservedOriginalPixels = true;
+            handledExactFactory = true;
+          }
+        }
+
+        if (!handledExactFactory) {
+          const probeColors = quantizeLogoColors(
+            imgData,
+            maxAllowedInks + 2,
+            128,
+            0.0015,
+            2200
+          );
+          const maxDesignSlots = hasTransparency ? Math.max(1, maxAllowedInks - 1) : maxAllowedInks;
+          if (probeColors.length > maxDesignSlots) {
+            colorsReducedByLimit = true;
+          }
+
+          const quantized = quantizeLogoColors(
+            imgData,
+            maxDesignSlots,
+            128,
+            0.0015,
+            2200
+          );
+
+          let mappedIndices: number[];
+          if (!hasTransparency && quantized.length > 0) {
+            resetPaletteFromDesignColors(quantized);
+            mappedIndices = quantized.map((_, idx) => idx);
+          } else {
+            mappedIndices = quantized.map((rgb) => findOrAddColor(rgb, 250, true));
+          }
+
+          const totalPx = width * height;
+          for (let i = 0; i < totalPx; i++) {
+            const a = px[i * 4 + 3];
+            if (hasTransparency && a < 128) {
+              indices[i] = 0;
+              continue;
+            }
+            const r = px[i * 4];
+            const g = px[i * 4 + 1];
+            const b = px[i * 4 + 2];
+            let bestIdx = mappedIndices[0] ?? 0;
+            let bestDist = Infinity;
+            for (let ci = 0; ci < quantized.length; ci++) {
+              const d = colorDistSq(r, g, b, quantized[ci][0], quantized[ci][1], quantized[ci][2]);
+              if (d < bestDist) {
+                bestDist = d;
+                bestIdx = mappedIndices[ci];
+              }
+            }
+            indices[i] = bestIdx;
+          }
         }
       }
     } else {
@@ -1272,7 +1502,7 @@ export function buildKnitPixelGrid(
     }
   }
 
-  // 2) Reservar color del parche del logo y texto si están activos (siempre <= maxAllowedInks <= 6)
+  // 2) Reservar color del parche del logo y texto si están activos (siempre <= maxAllowedInks <= 10)
   let logoBgIdx = -1;
   if (hasLogo && logoBg.type !== 'none') {
     logoBgIdx = findOrAddColor(hexToRgb(logoBg.color), 400);
@@ -1468,7 +1698,25 @@ export function buildKnitPixelGrid(
     }
   }
 
-  // 5) Compactar paleta y contar píxeles reales por tinta (garantía estricta <= 6)
+  // 4.5) Límite por vuelta (máx. 6 colores por vuelta)
+  // - Diseños creados en el diseñador: ajustar automáticamente los colores menos usados de la vuelta.
+  // - Diseños completos de ancho exacto (BMP fábrica): NO modificar ni un píxel; solo analizar y avisar.
+  let exceededRows: number[] = [];
+  let maxInksInAnyRow = 1;
+  let adjustedRowCount = 0;
+
+  if (preservedOriginalPixels) {
+    const analysis = analyzeInksPerRow(indices, width, height, MAX_INKS_PER_ROW);
+    exceededRows = analysis.exceededRows;
+    maxInksInAnyRow = analysis.maxInksInAnyRow;
+  } else {
+    const enforced = enforceMaxInksPerRow(indices, width, height, paletteRgb, MAX_INKS_PER_ROW);
+    adjustedRowCount = enforced.adjustedRowCount;
+    maxInksInAnyRow = enforced.maxInksInAnyRow;
+  }
+
+  // 5) Compactar paleta y contar píxeles reales por tinta (máx. 10 en diseñador; hasta 256 en BMP intacto)
+  const maxCompactEntries = preservedOriginalPixels ? 256 : MAX_MACHINE_INKS;
   const counts = new Uint32Array(paletteRgb.length);
   for (let i = 0; i < indices.length; i++) {
     counts[indices[i]]++;
@@ -1479,7 +1727,7 @@ export function buildKnitPixelGrid(
 
   for (let i = 0; i < paletteEntries.length; i++) {
     if (counts[i] === 0 && i !== 0) continue;
-    if (compactPalette.length >= MAX_MACHINE_INKS) break;
+    if (compactPalette.length >= maxCompactEntries) break;
     const newIdx = compactPalette.length;
     remap[i] = newIdx;
     const ty = paletteEntries[i];
@@ -1500,7 +1748,10 @@ export function buildKnitPixelGrid(
     indices[i] = mapped >= 0 ? mapped : 0;
   }
 
-  const totalInks = Math.max(1, compactPalette.filter((p) => p.pixelCount > 0).length);
+  const activePaletteCount = Math.max(1, compactPalette.filter((p) => p.pixelCount > 0).length);
+  const totalInks = preservedOriginalPixels
+    ? activePaletteCount
+    : Math.min(MAX_MACHINE_INKS, activePaletteCount);
 
   return {
     width,
@@ -1512,7 +1763,7 @@ export function buildKnitPixelGrid(
     fullDesignMode,
     indices,
     palette: compactPalette,
-    totalInks: Math.min(MAX_MACHINE_INKS, totalInks),
+    totalInks,
     maxAllowedInks,
     safeZone: {
       minRow: safeMinRow,
@@ -1523,5 +1774,12 @@ export function buildKnitPixelGrid(
     smallDetailWarning,
     logoParts,
     colorsReducedByLimit,
+    rowColorLimit: {
+      maxPerRow: MAX_INKS_PER_ROW,
+      maxInksInAnyRow,
+      exceededRows,
+      adjustedRowCount,
+      preservedOriginalPixels,
+    },
   };
 }

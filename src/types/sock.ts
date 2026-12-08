@@ -9,7 +9,7 @@ export interface MaterialOption {
 }
 
 export type NeedleCount = 168 | 200;
-export type SockSize = '36-40' | '41-46';
+export type SockSize = '36-40' | '41-45';
 export type FullDesignMode = 'none' | 'full' | 'repeat';
 export type RepeatDensity = 'small' | 'medium' | 'large';
 
@@ -29,8 +29,8 @@ export interface SockConfig {
   footColor: string;
   heelToeColor: string; // Color selectable from yarn palette; geometry/shape/position are fixed
   needleCount?: NeedleCount; // 168 by default; 200 provisional
-  sockSize?: SockSize; // '36-40' (~390 rows) or '41-46' (~450 rows)
-  maxColors?: number; // 2..6 max inks allowed in the design grid
+  sockSize?: SockSize; // '36-40' (389 rows) or '41-45' (454 rows)
+  maxColors?: number; // 2..10 max total inks allowed in the design grid (max 6 per row)
   cleanEdges?: boolean; // Despeckle & fringe cleanup on logo pixels
   logoColorOverrides?: Record<string, string>; // Map original TecnoYarn code -> user-selected hex
   fullDesign?: FullSockDesignConfig;

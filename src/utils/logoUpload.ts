@@ -412,7 +412,7 @@ export async function processFullDesignFile(file: File): Promise<FullDesignUploa
     (isExactNeedleWidth && res.height >= 240) || res.height / Math.max(1, res.width) >= 1.8
       ? 'full'
       : 'repeat';
-  const recommendedSize: SockSize = res.height <= 420 ? '36-40' : '41-46';
+  const recommendedSize: SockSize = res.height <= 420 ? '36-40' : '41-45';
 
   return {
     ...res,

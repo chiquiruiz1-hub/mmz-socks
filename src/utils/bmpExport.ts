@@ -1,10 +1,10 @@
-import { KnitPixelGrid, MAX_MACHINE_INKS } from './knitPixelEngine';
+import { KnitPixelGrid, MAX_MACHINE_INKS, MAX_INKS_PER_ROW } from './knitPixelEngine';
 import { renderGridToKnitCanvas } from './knitTextureRenderer';
 import { getTecnoYarnLabel } from '../data/yarnPalette';
 
 /**
  * Codifica una cuadrícula KnitPixelGrid en un archivo BMP estándar de 8 bits
- * con tabla de colores indexada (1 píxel = 1 aguja, sin escalar, máximo 6 tintas).
+ * con tabla de colores indexada (1 píxel = 1 aguja, sin escalar, hasta 10 tintas en total y máx. 6 por vuelta).
  *
  * Estructura estándar Windows BITMAPFILEHEADER (14 B) + BITMAPINFOHEADER (40 B)
  * + tabla de paleta de 256 entradas BGRA (1024 B) + datos de píxeles bottom-up.
@@ -12,7 +12,8 @@ import { getTecnoYarnLabel } from '../data/yarnPalette';
 export function encodeKnitGridToBmp8Bit(grid: KnitPixelGrid): Uint8Array {
   const width = grid.width;
   const height = grid.height;
-  const paletteCount = Math.max(1, Math.min(MAX_MACHINE_INKS, grid.palette.length));
+  const maxPaletteEntries = grid.rowColorLimit?.preservedOriginalPixels ? 256 : MAX_MACHINE_INKS;
+  const paletteCount = Math.max(1, Math.min(maxPaletteEntries, grid.palette.length));
 
   // Cada fila en BMP debe alinearse a múltiplos de 4 bytes
   const rowStride = Math.ceil(width / 4) * 4;
@@ -47,7 +48,7 @@ export function encodeKnitGridToBmp8Bit(grid: KnitPixelGrid): Uint8Array {
   view.setUint32(34, pixelArraySize, true); // biSizeImage
   view.setInt32(38, 2835, true); // biXPelsPerMeter (72 DPI)
   view.setInt32(42, 2835, true); // biYPelsPerMeter (72 DPI)
-  view.setUint32(46, paletteCount, true); // biClrUsed (máx. 6 tintas)
+  view.setUint32(46, paletteCount, true); // biClrUsed (hasta 10 tintas en total en diseñador)
   view.setUint32(50, paletteCount, true); // biClrImportant
 
   // Tabla de colores BGRA (256 entradas; solo las `paletteCount` primeras están activas)
@@ -84,9 +85,15 @@ export async function generateFactoryPreviewPng(
   heelToeColor: string,
   snapshotDataUrl?: string | null
 ): Promise<Blob | null> {
+  const colsPerRow = 5;
+  const colStep = 224;
+  const rowStep = 42;
+  const swatchRows = Math.max(1, Math.ceil(grid.palette.length / colsPerRow));
+  const extraHeight = (swatchRows - 1) * rowStep;
+
   const canvas = document.createElement('canvas');
   canvas.width = 1200;
-  canvas.height = 760;
+  canvas.height = 760 + extraHeight;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
@@ -102,7 +109,7 @@ export async function generateFactoryPreviewPng(
   ctx.fillStyle = '#94A3B8';
   ctx.font = '15px system-ui, -apple-system, sans-serif';
   ctx.fillText(
-    `Cuadrícula real: ${grid.width} × ${grid.height} px (1 píxel = 1 aguja) · ${grid.totalInks} de ${MAX_MACHINE_INKS} tintas máx.`,
+    `Cuadrícula real: ${grid.width} × ${grid.height} px (1 píxel = 1 aguja) · ${grid.totalInks} de ${MAX_MACHINE_INKS} tintas en total (máx. ${MAX_INKS_PER_ROW} por vuelta)`,
     40,
     80
   );
@@ -180,34 +187,37 @@ export async function generateFactoryPreviewPng(
   ctx.font = 'bold 14px system-ui, -apple-system, sans-serif';
   ctx.fillText('Tintas TecnoYarn de la cuadrícula (BMP 8 bits):', 40, 628);
 
-  let sx = 40;
-  for (const entry of grid.palette) {
+  grid.palette.forEach((entry, idx) => {
+    const col = idx % colsPerRow;
+    const row = Math.floor(idx / colsPerRow);
+    const sx = 40 + col * colStep;
+    const sy = 642 + row * rowStep;
+
     ctx.fillStyle = entry.hex;
-    ctx.fillRect(sx, 642, 22, 22);
+    ctx.fillRect(sx, sy, 22, 22);
     ctx.strokeStyle = 'rgba(255,255,255,0.35)';
     ctx.lineWidth = 1;
-    ctx.strokeRect(sx, 642, 22, 22);
+    ctx.strokeRect(sx, sy, 22, 22);
 
     ctx.fillStyle = '#FFFFFF';
     ctx.font = 'bold 12px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`${entry.code} ${entry.name}`, sx + 28, 653);
+    ctx.fillText(`${entry.code} ${entry.name}`, sx + 28, sy + 11);
     ctx.fillStyle = '#94A3B8';
     ctx.font = '10px system-ui, -apple-system, sans-serif';
-    ctx.fillText(entry.hex, sx + 28, 666);
-    sx += 182;
-  }
+    ctx.fillText(entry.hex, sx + 28, sy + 24);
+  });
 
   ctx.fillStyle = '#94A3B8';
   ctx.font = '13px system-ui, -apple-system, sans-serif';
   ctx.fillText(
     `Talón y puntera (forma y posición fijas): ${getTecnoYarnLabel(heelToeColor)} (${heelToeColor.toUpperCase()})`,
     40,
-    696
+    696 + extraHeight
   );
 
   ctx.fillStyle = '#F2C14E';
   ctx.font = 'bold 14px system-ui, -apple-system, sans-serif';
-  ctx.fillText('AVISO: La fábrica revisa el diseño antes de tejerlo.', 40, 728);
+  ctx.fillText('AVISO: La fábrica revisa el diseño antes de tejerlo.', 40, 728 + extraHeight);
 
   return new Promise((resolve) => {
     canvas.toBlob((blob) => resolve(blob), 'image/png');
