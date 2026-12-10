@@ -214,7 +214,14 @@ export const ContactSection: React.FC<ContactSectionProps> = ({
                 </p>
               </div>
             ) : (
-              <form onSubmit={handleSubmit} data-testid="unified-quote-form" className="space-y-4" noValidate>
+              <form
+                onSubmit={handleSubmit}
+                data-testid="unified-quote-form"
+                toolname="solicitar_presupuesto_calcetines"
+                tooldescription="Solicita presupuesto de calcetines personalizados a MMZ Socks (nombre, email, cantidad de pares)"
+                className="space-y-4"
+                noValidate
+              >
                 <div className="space-y-1.5">
                   <label htmlFor="name" className="block text-xs font-bold text-slate-700">
                     Tu nombre <span className="text-yarn-coral">*</span>

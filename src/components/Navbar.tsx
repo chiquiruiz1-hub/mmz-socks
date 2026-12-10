@@ -86,6 +86,12 @@ export const Navbar: React.FC = () => {
         {/* Mobile Hamburger Button */}
         <div className="flex lg:hidden items-center gap-2">
           <a
+            href="#contacto"
+            className="px-3 py-1.5 text-xs font-semibold text-petrol hover:text-turquoise rounded-full border border-slate-200 bg-white transition-colors"
+          >
+            Contacto
+          </a>
+          <a
             href="#configurador"
             className="sm:hidden px-3 py-1.5 text-xs font-semibold text-white bg-petrol rounded-full"
           >

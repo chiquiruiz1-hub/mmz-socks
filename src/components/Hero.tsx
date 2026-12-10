@@ -27,7 +27,16 @@ export const Hero: React.FC = () => (
     <FabricBg className="absolute inset-0 -z-10 w-full h-full" />
     <div className="absolute inset-0 -z-10 bg-gradient-to-r from-[#0A1A23]/90 via-[#0A1A23]/55 to-transparent lg:to-transparent" />
     <div className="absolute inset-x-0 bottom-0 h-32 -z-10 bg-gradient-to-t from-[#0A1A23] to-transparent" />
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-16 pb-16 sm:pt-24 sm:pb-24">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 pb-16 sm:pt-14 sm:pb-24">
+      <nav aria-label="Migas de pan" className="mb-6 flex justify-center lg:justify-start">
+        <ol className="inline-flex items-center gap-1.5 text-xs font-medium text-white/65">
+          <li>
+            <a href="/" aria-current="page" className="hover:text-white transition-colors">
+              Inicio
+            </a>
+          </li>
+        </ol>
+      </nav>
       <div className="grid lg:grid-cols-12 gap-10 items-center">
         <div className="lg:col-span-7 text-center lg:text-left">
           <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white/10 border border-white/15">

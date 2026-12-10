@@ -77,7 +77,7 @@ export const Footer: React.FC = () => {
               </li>
               <li>
                 <a href="#contacto" className="hover:text-turquoise-light transition-colors">
-                  Contacto y presupuesto
+                  Contacto
                 </a>
               </li>
             </ul>
