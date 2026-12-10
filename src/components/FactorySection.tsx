@@ -7,7 +7,7 @@ export const FactorySection: React.FC = () => {
       icon: MapPin,
       title: 'Ubicación tradicional',
       subtitle: 'Pradoluengo, Burgos',
-      desc: 'Enclavados en la histórica villa textil de Pradoluengo, referente del calcetín en la provincia de Burgos, aunando conocimiento artesanal y medios modernos.',
+      desc: 'Trabajamos en Pradoluengo, villa textil referente en Burgos. Unimos saber artesanal y telares modernos.',
       color: 'text-turquoise',
       bgColor: 'bg-turquoise/10',
       tag: 'Tradición local'
@@ -16,7 +16,7 @@ export const FactorySection: React.FC = () => {
       icon: Award,
       title: 'Materiales certificados',
       subtitle: 'Calidad y confort',
-      desc: 'Trabajamos con materiales certificados cuidadosamente seleccionados: algodón peinado, algodón orgánico, fibra de bambú y lana merino para un tacto suave y duradero.',
+      desc: 'Usamos algodón peinado, algodón orgánico, bambú y lana merino certificados. Ofrecen un tacto suave y duradero.',
       color: 'text-yarn-mustard',
       bgColor: 'bg-yarn-mustard/15',
       tag: 'Materiales certificados'
@@ -25,7 +25,7 @@ export const FactorySection: React.FC = () => {
       icon: Leaf,
       title: 'Producción sostenible',
       subtitle: 'Compromiso y proximidad',
-      desc: 'Fabricación local a demanda en Pradoluengo para optimizar el consumo de materia prima, minimizando traslados innecesarios y apoyando la economía de proximidad.',
+      desc: 'Producimos bajo pedido en Pradoluengo para aprovechar mejor el hilo. Así reducimos traslados y apoyamos el taller local.',
       color: 'text-yarn-green',
       bgColor: 'bg-yarn-green/15',
       tag: 'Sostenibilidad'
@@ -34,7 +34,7 @@ export const FactorySection: React.FC = () => {
       icon: HeartHandshake,
       title: 'Pasión por lo artesanal',
       subtitle: 'Cuidado del detalle',
-      desc: 'Cada modelo se configura y teje con atención en cada detalle, logrando un acabado sin costuras que se adapta de manera idónea al pie.',
+      desc: 'Cuidamos cada modelo de principio a fin. El resultado es un acabado sin costuras que se adapta al pie.',
       color: 'text-yarn-coral',
       bgColor: 'bg-yarn-coral/15',
       tag: 'Ajuste perfecto'
@@ -54,7 +54,7 @@ export const FactorySection: React.FC = () => {
             Tradición textil y producción personalizada
           </h2>
           <p className="mt-4 text-base sm:text-lg text-slate-600 leading-relaxed">
-            Fabricamos calcetines a medida directamente en Pradoluengo (Burgos), combinando calidad, innovación y cercanía en cada proyecto.
+            Fabricamos calcetines a medida en Pradoluengo (Burgos). Unimos calidad, innovación y trato cercano en cada pedido.
           </p>
         </div>
 
@@ -118,8 +118,16 @@ export const FactorySection: React.FC = () => {
               Compromiso con el trabajo textil local
             </h3>
             <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-              Pradoluengo es una localidad con un arraigo singular en la elaboración de calcetines. En MMZ Socks desarrollamos cada encargo con materiales de calidad, confección sin costuras y atención personalizada para marcas, empresas, clubes y colectivos.
+              Pradoluengo cuenta con un gran arraigo en la elaboración de calcetines. En MMZ Socks preparamos cada encargo con materiales certificados, puntera sin costuras y trato directo.
             </p>
+            <div>
+              <a
+                href="/sobre-nosotros.html"
+                className="inline-flex items-center gap-1.5 text-sm font-bold text-petrol hover:text-turquoise transition-colors"
+              >
+                Conoce más sobre nosotros →
+              </a>
+            </div>
           </div>
         </div>
 

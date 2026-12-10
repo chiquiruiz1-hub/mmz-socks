@@ -375,7 +375,14 @@ export const ContactSection: React.FC<ContactSectionProps> = ({
                       className="mt-0.5 w-5 h-5 rounded text-turquoise accent-turquoise cursor-pointer flex-shrink-0"
                     />
                     <span className="text-xs text-slate-600 leading-relaxed">
-                      Acepto que la fábrica utilice estos datos para enviarme el presupuesto de este diseño.
+                      Acepto la{' '}
+                      <a
+                        href="/privacidad.html"
+                        className="font-semibold text-petrol underline underline-offset-2 hover:text-turquoise"
+                      >
+                        Política de privacidad
+                      </a>{' '}
+                      para recibir el presupuesto de este diseño.
                     </span>
                   </label>
                   {errors.privacy && <p className="text-xs text-yarn-coral font-semibold pl-8">{errors.privacy}</p>}
@@ -419,7 +426,7 @@ export const ContactSection: React.FC<ContactSectionProps> = ({
                   MMZ Socks
                 </h3>
                 <p className="text-xs text-slate-300 mt-1">
-                  Sociedad textil en Pradoluengo (Burgos)
+                  Fábrica textil en Pradoluengo (Burgos)
                 </p>
               </div>
 

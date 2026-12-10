@@ -53,7 +53,7 @@ export const FacilitiesGallery: React.FC = () => {
             Instalaciones en Pradoluengo (Burgos)
           </h2>
           <p className="mt-4 text-base sm:text-lg text-slate-600 leading-relaxed">
-            Un vistazo a nuestro entorno de trabajo en Pradoluengo, donde la experiencia textil se une a la confección a medida.
+            Así es nuestro taller en Pradoluengo. Aquí unimos oficio textil y fabricación a medida.
           </p>
         </div>
 

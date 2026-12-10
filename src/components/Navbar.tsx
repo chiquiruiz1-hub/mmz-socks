@@ -16,7 +16,7 @@ export const Navbar: React.FC = () => {
   const navLinks = [
     { name: 'Artesanía', href: '#artesanos' },
     { name: 'Diseñador 3D', href: '#configurador', highlight: true },
-    { name: 'Nuestra Fábrica', href: '#fabrica' },
+    { name: 'Sobre nosotros', href: '/sobre-nosotros.html' },
     { name: 'Calidad', href: '#calidad' },
     { name: 'Sectores', href: '#clientes' },
     { name: 'Proceso', href: '#pasos' },

@@ -25,7 +25,7 @@ export const QualityDetailsSection: React.FC = () => {
     {
       icon: Palette,
       title: 'Diseño exclusivo',
-      desc: 'Tejido jacquard donde tus colores y logotipo se integran en la propia trama del calcetín.'
+      desc: 'Tejido jacquard que integra tus colores y tu logotipo en la propia trama.'
     },
     {
       icon: Gem,
@@ -70,7 +70,7 @@ export const QualityDetailsSection: React.FC = () => {
             La calidad en cada detalle
           </h2>
           <p className="mt-4 text-base sm:text-lg text-slate-600 leading-relaxed">
-            Cuidamos cada aspecto de la prenda para que tus pies disfruten de confort, ligereza y durabilidad en cualquier actividad.
+            Cuidamos cada detalle de la prenda. Así disfrutas de confort, ligereza y resistencia en cualquier actividad.
           </p>
         </div>
 

@@ -6,7 +6,7 @@ export const ArtisansSection: React.FC = () => {
     {
       num: '01',
       title: 'Elige tus materiales',
-      desc: 'Selecciona entre algodón peinado, algodón orgánico, fibra de bambú o lana merino, con materiales certificados.',
+      desc: 'Elige algodón peinado, algodón orgánico, bambú o lana merino. Todos con materiales certificados.',
       icon: Layers,
       color: 'text-turquoise',
       bgColor: 'bg-turquoise/10',
@@ -24,7 +24,7 @@ export const ArtisansSection: React.FC = () => {
     {
       num: '03',
       title: 'Fabricación artesanal',
-      desc: 'Fabricados en Pradoluengo con puntera sin costuras para garantizar la máxima comodidad y ajuste perfecto.',
+      desc: 'Tejemos en Pradoluengo con puntera sin costuras. Así garantizamos máxima comodidad y buen ajuste.',
       icon: Cpu,
       color: 'text-yarn-coral',
       bgColor: 'bg-yarn-coral/15',
@@ -113,7 +113,7 @@ export const ArtisansSection: React.FC = () => {
               Sin costuras y con ajuste perfecto
             </h3>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Calcetines confeccionados sin costuras en la puntera para evitar molestias y rozaduras, ofreciendo confort y durabilidad tanto para uso diario como deportivo.
+              Tejemos la puntera sin costuras para evitar rozaduras. Logramos confort y durabilidad para uso diario y deportivo.
             </p>
           </div>
         </div>
