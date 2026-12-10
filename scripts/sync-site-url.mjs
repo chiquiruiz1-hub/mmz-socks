@@ -238,6 +238,16 @@ function renderSubpage({ slug, title, description, breadcrumbName, bodyHtml, abo
         color: var(--muted);
         margin-bottom: 1.25rem;
       }
+      .breadcrumb ol {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.4rem;
+      }
+      .breadcrumb li { margin: 0; }
       .breadcrumb a {
         text-decoration: none;
         font-weight: 600;
@@ -338,7 +348,11 @@ ${JSON.stringify(jsonLd, null, 6)}
 
     <main id="contenido-principal" tabindex="-1">
       <nav class="breadcrumb" aria-label="Migas de pan">
-        <a href="/">Inicio</a> <span aria-hidden="true">/</span> <span>${escapeHtml(breadcrumbName)}</span>
+        <ol>
+          <li><a href="/">Inicio</a></li>
+          <li aria-hidden="true">&gt;</li>
+          <li aria-current="page">${escapeHtml(breadcrumbName)}</li>
+        </ol>
       </nav>
       ${bodyHtml}
     </main>
