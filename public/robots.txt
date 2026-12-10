@@ -16,4 +16,4 @@ Allow: /
 User-agent: *
 Allow: /
 
-Sitemap: https://www.mmzsocks.com/sitemap.xml
+Sitemap: https://mmz-socks.vercel.app/sitemap.xml

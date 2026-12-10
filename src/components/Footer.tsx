@@ -1,20 +1,14 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { MapPin, Mail, Phone } from 'lucide-react';
 
 export const Footer: React.FC = () => {
-  const [legalModalContent, setLegalModalContent] = useState<{ title: string; text: string } | null>(null);
-
-  const openLegalModal = (title: string, text: string) => {
-    setLegalModalContent({ title, text });
-  };
-
   return (
     <footer className="bg-petrol-dark text-slate-300 pt-16 pb-12 border-t border-petrol/60 relative">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        
+
         {/* Top Grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-10 pb-12 border-b border-slate-700/60">
-          
+
           {/* Brand Info */}
           <div className="lg:col-span-5 space-y-4">
             <div className="flex items-center gap-2.5">
@@ -25,24 +19,24 @@ export const Footer: React.FC = () => {
                 MMZ <span className="font-medium text-turquoise-light">SOCKS</span>
               </span>
             </div>
-            
+
             <p className="text-sm text-slate-400 max-w-sm leading-relaxed">
-              Fábrica tradicional y moderna de calcetines personalizados en Pradoluengo (Burgos). 
-              Tejeduría jacquard sin costuras para marcas, peñas, empresas y deporte.
+              Fábrica de calcetines personalizados en Pradoluengo (Burgos).
+              Tejemos diseños sin costuras para marcas, peñas, empresas y clubes.
             </p>
 
-            <div className="flex items-center gap-2 text-xs text-slate-400">
-              <MapPin className="w-4 h-4 text-turquoise" />
+            <address className="not-italic flex items-center gap-2 text-xs text-slate-300">
+              <MapPin className="w-4 h-4 text-turquoise flex-shrink-0" aria-hidden="true" />
               <a
-                href="https://www.google.com/maps/search/?api=1&query=C%2F+Sagrada+Familia+2%2C+09260+Pradoluengo%2C+Burgos%2C+Espa%C3%B1a"
+                href="https://www.google.com/maps/search/?api=1&query=Calle+Sagrada+Familia+2%2C+09260+Pradoluengo%2C+Burgos%2C+Espa%C3%B1a"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="hover:text-white underline underline-offset-2 transition-colors"
                 aria-label="Abrir la dirección de la fábrica en Google Maps"
               >
-                C/ Sagrada Familia 2, 09260 Pradoluengo (Burgos)
+                Calle Sagrada Familia 2, 09260 Pradoluengo, Burgos
               </a>
-            </div>
+            </address>
           </div>
 
           {/* Quick Links */}
@@ -52,13 +46,13 @@ export const Footer: React.FC = () => {
             </h4>
             <ul className="space-y-2 text-sm">
               <li>
-                <a href="#artesanos" className="hover:text-turquoise-light transition-colors">
-                  Artesanía y tradición
+                <a href="/sobre-nosotros.html" className="hover:text-turquoise-light transition-colors">
+                  Sobre nosotros
                 </a>
               </li>
               <li>
                 <a href="#configurador" className="text-turquoise-light font-semibold hover:underline">
-                  Configurador 3D en vivo
+                  Diseñador 3D en vivo
                 </a>
               </li>
               <li>
@@ -73,7 +67,7 @@ export const Footer: React.FC = () => {
               </li>
               <li>
                 <a href="#clientes" className="hover:text-turquoise-light transition-colors">
-                  Empresas, eventos y barefoot
+                  Empresas, clubes y barefoot
                 </a>
               </li>
               <li>
@@ -83,7 +77,7 @@ export const Footer: React.FC = () => {
               </li>
               <li>
                 <a href="#contacto" className="hover:text-turquoise-light transition-colors">
-                  Presupuestos
+                  Contacto y presupuesto
                 </a>
               </li>
             </ul>
@@ -94,21 +88,21 @@ export const Footer: React.FC = () => {
             <h4 className="text-white font-bold text-sm uppercase tracking-wider">
               Contacto de Fábrica
             </h4>
-            <div className="space-y-2 text-sm text-slate-400">
+            <div className="space-y-2 text-sm text-slate-300">
               <p className="flex items-center gap-2">
-                <Mail className="w-4 h-4 text-turquoise" />
+                <Mail className="w-4 h-4 text-turquoise flex-shrink-0" aria-hidden="true" />
                 <a href="mailto:info@mmzsocks.com" className="hover:text-white transition-colors">
                   info@mmzsocks.com
                 </a>
               </p>
               <p className="flex items-center gap-2">
-                <Phone className="w-4 h-4 text-turquoise" />
+                <Phone className="w-4 h-4 text-turquoise flex-shrink-0" aria-hidden="true" />
                 <a href="tel:+34627588488" className="hover:text-white font-medium">
                   +34 627 588 488
                 </a>
               </p>
-              <p className="text-xs text-slate-500 pt-2 leading-relaxed">
-                Horario: a confirmar por la fábrica. Atención directa desde Pradoluengo (Burgos).
+              <p className="text-xs text-slate-400 pt-2 leading-relaxed">
+                Atención directa desde Pradoluengo (Burgos). Horario a confirmar por la fábrica.
               </p>
             </div>
           </div>
@@ -118,83 +112,39 @@ export const Footer: React.FC = () => {
         {/* Legal Disclaimer Box */}
         <div className="my-8 p-4 rounded-2xl bg-petrol/40 border border-slate-700/70 text-xs text-slate-400 text-center leading-relaxed">
           <p>
-            <strong className="text-white">Aviso de demostración técnica:</strong> Esta web es una propuesta de rediseño profesional no oficial elaborada con fines conceptuales y de presentación para el titular de la marca MMZ Socks en Pradoluengo (Burgos). Los precios, logotipos de ejemplo y cotizaciones son simulaciones orientativas.
+            <strong className="text-white">Aviso de demostración técnica:</strong> Esta web es una propuesta conceptual para MMZ Socks. Los precios y cotizaciones mostrados son simulaciones orientativas.
           </p>
         </div>
 
         {/* Bottom Legal Links & Copyright */}
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500 pt-4">
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400 pt-4">
           <p>
-            © {new Date().getFullYear()} MMZ Socks. Todos los derechos reservados. Fabricado en Pradoluengo (Burgos).
+            © {new Date().getFullYear()} MMZ Socks. Fabricado en Pradoluengo (Burgos).
           </p>
 
           <div className="flex flex-wrap items-center justify-center gap-4 sm:gap-6">
-            <button
-              onClick={() =>
-                openLegalModal(
-                  'Aviso Legal',
-                  'En cumplimiento con el artículo 10 de la Ley 34/2002, de Servicios de la Sociedad de la Información y Comercio Electrónico (LSSI-CE), se hace constar que MMZ Socks opera con sede en C/ Sagrada Familia 2, 09260 Pradoluengo (Burgos). Todos los contenidos mostrados en este prototipo son de carácter demostrativo.'
-                )
-              }
-              className="hover:text-slate-300 transition-colors"
-            >
+            <a href="/sobre-nosotros.html" className="hover:text-white transition-colors">
+              Sobre nosotros
+            </a>
+            <a href="#contacto" className="hover:text-white transition-colors">
+              Contacto
+            </a>
+            <a href="/aviso-legal.html" className="hover:text-white transition-colors">
               Aviso legal
-            </button>
-            <button
-              onClick={() =>
-                openLegalModal(
-                  'Política de Privacidad',
-                  'De conformidad con el Reglamento General de Protección de Datos (RGPD) y la LOPD-GDD, los datos de contacto introducidos en el formulario de solicitud se procesan en estricto cumplimiento con la normativa europea, sin cesión a terceros ni finalidades comerciales no autorizadas.'
-                )
-              }
-              className="hover:text-slate-300 transition-colors"
-            >
+            </a>
+            <a href="/privacidad.html" className="hover:text-white transition-colors">
               Política de privacidad
-            </button>
-            <button
-              onClick={() =>
-                openLegalModal(
-                  'Política de Cookies',
-                  'Este sitio web utiliza cookies técnicas indispensables para el funcionamiento del renderizador 3D y el almacenamiento de preferencias de diseño en local. No se emplean cookies de rastreo publicitario intrusivo.'
-                )
-              }
-              className="hover:text-slate-300 transition-colors"
-            >
+            </a>
+            <a href="/cookies.html" className="hover:text-white transition-colors">
               Política de cookies
-            </button>
-            <button
-              onClick={() =>
-                openLegalModal(
-                  'Declaración de Accesibilidad',
-                  'Nos comprometemos a garantizar la accesibilidad digital para personas con discapacidad, aplicando las directrices WCAG 2.1 nivel AA: navegación por teclado con foco visible, contraste de color verificado, textos alternativos descriptivos y soporte para prefers-reduced-motion.'
-                )
-              }
-              className="hover:text-slate-300 transition-colors"
-            >
-              Declaración de accesibilidad
-            </button>
+            </a>
+            <a href="/aviso-legal.html#accesibilidad" className="hover:text-white transition-colors">
+              Accesibilidad
+            </a>
           </div>
         </div>
 
       </div>
-
-      {/* Legal Info Modal */}
-      {legalModalContent && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white text-slate-800 p-6 sm:p-8 rounded-3xl max-w-lg w-full shadow-float border border-slate-200 animate-fadeIn">
-            <h3 className="text-xl font-bold text-petrol mb-3">{legalModalContent.title}</h3>
-            <p className="text-sm text-slate-600 leading-relaxed mb-6">{legalModalContent.text}</p>
-            <div className="text-right">
-              <button
-                onClick={() => setLegalModalContent(null)}
-                className="px-5 py-2.5 bg-petrol text-white rounded-xl text-sm font-bold hover:bg-turquoise transition-colors"
-              >
-                Entendido y cerrar
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </footer>
   );
 };

@@ -222,6 +222,14 @@ export const App: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-white text-slate-800 flex flex-col font-sans overflow-x-clip selection:bg-turquoise selection:text-white relative">
+      {/* Enlace accesible para saltar al contenido principal */}
+      <a
+        href="#contenido-principal"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2.5 focus:rounded-xl focus:bg-petrol-dark focus:text-white focus:font-bold focus:text-sm focus:shadow-float focus:outline-none focus:ring-2 focus:ring-yarn-mustard"
+      >
+        Saltar al contenido
+      </a>
+
       {/* Top Proposal Banner */}
       <HeaderBanner />
 
@@ -229,7 +237,7 @@ export const App: React.FC = () => {
       <Navbar />
 
       {/* Main Single-Page Content in Exact Required Order */}
-      <main className="flex-1">
+      <main id="contenido-principal" tabIndex={-1} className="flex-1 focus:outline-none">
         {/* 1. Portada (Hero) */}
         <Hero />
 

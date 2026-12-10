@@ -1,0 +1,35 @@
+MMZ SOCKS — GUÍA RÁPIDA DE DOMINIO Y PUBLICACIÓN
+================================================
+
+1. CAMBIAR EL DOMINIO EN UN SOLO SITIO
+--------------------------------------
+Abre el archivo `site.config.json` en la raíz del proyecto y cambia la propiedad `siteUrl`
+(sin barra final `/`):
+
+  Demo actual en Vercel:
+  {
+    "siteUrl": "https://mmz-socks.vercel.app"
+  }
+
+  Cuando pase a dominio propio (ejemplo):
+  {
+    "siteUrl": "https://www.mmzsocks.com"
+  }
+
+2. QUÉ SE ACTUALIZA AUTOMÁTICAMENTE AL COMPILAR
+-----------------------------------------------
+Al ejecutar `npm run build` (en Windows PowerShell usar `npm.cmd run build`), el script
+`scripts/sync-site-url.mjs` y `vite.config.ts` propagan ese dominio único a:
+- `index.html` (`dist/index.html`): `<link rel="canonical">`, `og:url`, `og:image`, `twitter:image` y JSON-LD.
+- `public/robots.txt`: línea `Sitemap: <siteUrl>/sitemap.xml`.
+- `public/sitemap.xml`: todas las URLs (`/` y las páginas legales y de empresa).
+- `public/sobre-nosotros.html`, `public/aviso-legal.html`, `public/privacidad.html`, `public/cookies.html`:
+  `<link rel="canonical">`, `og:url`, `og:image` y JSON-LD (`WebPage` + `BreadcrumbList`).
+
+3. DATOS PENDIENTES DE CONFIRMAR CON LA FÁBRICA ANTES DE PUBLICAR EN PRODUCCIÓN
+-------------------------------------------------------------------------------
+- Razón social completa y CIF (actualmente marcados como pendientes en `aviso-legal.html` y `privacidad.html`).
+- Horario oficial de atención al público.
+- Envío real del formulario de contacto hacia `pedidos@mmzsocks.com` (actualmente es simulación técnica).
+- Tarifas definitivas por tramos y suplementos confirmados con la fábrica.
+- Perfiles reales en redes sociales (no añadir `sameAs` en JSON-LD hasta que existan).

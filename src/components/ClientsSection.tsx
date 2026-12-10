@@ -6,7 +6,7 @@ export const ClientsSection: React.FC = () => {
     {
       title: 'Empresas y marcas',
       subtitle: 'Merchandising corporativo prémium',
-      desc: 'Kits de bienvenida para nuevos empleados, regalos para congresos y acciones de fidelización con calidad que refuerza tu imagen de marca.',
+      desc: 'Packs de bienvenida para empleados, regalos de congreso y campañas de marca. Un detalle útil que dura.',
       image: '/images/pack-regalo-empresa.webp',
       alt: 'Pack de regalo corporativo con calcetines personalizados en caja de cartón kraft',
       icon: Building2,
@@ -26,7 +26,7 @@ export const ClientsSection: React.FC = () => {
     {
       title: 'Clubes deportivos y peñas',
       subtitle: 'Identidad y colores de equipo',
-      desc: 'Para clubes de fútbol, baloncesto, atletismo, senderismo y peñas populares. Teñimos tus colores oficiales con tu escudo o lema nítidamente integrado.',
+      desc: 'Para fútbol, baloncesto, atletismo, montaña y peñas. Tejemos tus colores con el escudo o lema bien definidos.',
       image: '/images/calcetin-personalizado.webp',
       alt: 'Calcetines tejidos con diseño jacquard personalizado para equipos',
       icon: Users,
@@ -36,7 +36,7 @@ export const ClientsSection: React.FC = () => {
     {
       title: 'Calcetines barefoot',
       subtitle: 'Horma ancha y movimiento natural',
-      desc: 'Diseñados específicamente para calzado respetuoso: puntera anatómicamente espaciosa para permitir la expansión libre de los dedos sin fricción.',
+      desc: 'Pensados para calzado respetuoso. Tienen puntera amplia para que los dedos se muevan sin presión.',
       image: '/images/detalle-puno.webp',
       alt: 'Detalle de tejido y elasticidad anatómica para calcetines barefoot',
       icon: Footprints,
@@ -58,7 +58,7 @@ export const ClientsSection: React.FC = () => {
             Para quién tejemos calcetines en MMZ Socks
           </h2>
           <p className="mt-4 text-base sm:text-lg text-slate-600 leading-relaxed">
-            Desde tiradas de 10 pares para una peña de amigos hasta grandes producciones anuales para marcas de moda o circuitos deportivos nacionales.
+            Tejemos desde 10 pares para una peña de amigos. También cubrimos tiradas mayores para empresas y circuitos deportivos.
           </p>
         </div>
 

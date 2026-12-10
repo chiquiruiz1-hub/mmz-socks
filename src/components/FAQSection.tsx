@@ -7,27 +7,27 @@ export const FAQSection: React.FC = () => {
   const faqs = [
     {
       q: '¿El precio mostrado en el configurador 3D es orientativo o definitivo?',
-      a: 'Es un precio orientativo de ejemplo basado en tramos de cantidad y materiales. Al solicitar el presupuesto, la fábrica en Pradoluengo revisa los detalles específicos del logotipo y los hilos para confirmar el importe final.'
+      a: 'Es un precio orientativo según la cantidad y el material elegidos. Al pedir presupuesto, la fábrica en Pradoluengo revisa tu logo y los hilos para confirmar el importe final.'
     },
     {
       q: '¿Puedo cambiar el color del talón y la puntera?',
-      a: 'Sí, puedes elegir su color en el diseñador. Lo que no cambia es su forma, tamaño y posición, porque están ajustados a la máquina para asegurar un buen ajuste y resistencia.'
+      a: 'Sí, puedes elegir su color en el diseñador. Su forma, tamaño y posición no cambian, porque van ajustados a la máquina para asegurar resistencia.'
     },
     {
       q: '¿En qué formato debo enviar el logotipo de mi empresa o club?',
-      a: 'Aceptamos formatos vectoriales (.SVG, .AI, .PDF) e imágenes en buena resolución (.PNG, .JPG o .WebP). El equipo de fábrica adapta tu diseño al punto del calcetín para que quede limpio al tejer.'
+      a: 'Aceptamos archivos vectoriales (.SVG, .AI, .PDF) e imágenes en buena calidad (.PNG, .JPG o .WebP). Nuestro taller adapta el diseño al punto para que quede nítido al tejer.'
     },
     {
       q: '¿Cuántos colores de hilo puede tener un calcetín personalizado?',
-      a: 'Nuestros telares admiten varios colores de hilo simultáneos. El simulador incluye una base de color y prevé un suplemento técnico a partir del tercer color para ajustar la configuración de hilaturas.'
+      a: 'Nuestros telares permiten tejer hasta 6 colores de hilo por diseño. El simulador incluye una base de color y calcula el suplemento técnico a partir del tercer color.'
     },
     {
       q: '¿Cuáles son los plazos habituales de fabricación y entrega?',
-      a: 'Los plazos de producción se acuerdan y confirman con la fábrica al validar el diseño definitivo, en función del volumen solicitado y la planificación del taller.'
+      a: 'Los plazos se acuerdan con la fábrica al validar el diseño definitivo. Dependen del volumen del pedido y de la carga del taller.'
     },
     {
       q: '¿Cuál es el pedido mínimo para fabricar calcetines personalizados?',
-      a: 'El pedido mínimo en MMZ Socks es de 10 pares por diseño, lo que facilita a marcas, clubes, empresas y colectivos acceder a fabricación personalizada sin requerir grandes tiradas.'
+      a: 'El pedido mínimo en MMZ Socks es de 10 pares por diseño. Así facilitamos el acceso a tiradas cortas para marcas, clubes, peñas y empresas.'
     }
   ];
 

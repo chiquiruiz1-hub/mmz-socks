@@ -6,7 +6,7 @@ export const ProcessStepsSection: React.FC = () => {
     {
       num: '01',
       title: 'Diseñas en la web',
-      desc: 'Selecciona materiales certificados, configura los colores de puño, caña y pie, y añade tu logotipo en el simulador 3D para ver el presupuesto orientativo al momento.',
+      desc: 'Elige materiales certificados y colores para puño, caña y pie. Sube tu logotipo y ve el precio al instante.',
       icon: MonitorPlay,
       color: 'text-turquoise',
       bgIcon: 'bg-turquoise/10'
@@ -14,7 +14,7 @@ export const ProcessStepsSection: React.FC = () => {
     {
       num: '02',
       title: 'La fábrica lo revisa',
-      desc: 'Revisamos en Pradoluengo la viabilidad técnica del diseño y del hilado para que el logotipo mantenga nitidez y proporciones en el tejido real.',
+      desc: 'En Pradoluengo revisamos tu diseño y los hilos. Así aseguramos que el logotipo quede nítido al tejer.',
       icon: ClipboardCheck,
       color: 'text-yarn-mustard',
       bgIcon: 'bg-yarn-mustard/15'
@@ -22,7 +22,7 @@ export const ProcessStepsSection: React.FC = () => {
     {
       num: '03',
       title: 'Aprobamos y fabricamos',
-      desc: 'Confirmado el diseño y las cantidades, programamos la fabricación en Pradoluengo, verificamos la calidad del pedido y gestionamos la entrega.',
+      desc: 'Al confirmar el diseño, tejemos tu pedido en Pradoluengo. Después revisamos cada par antes del envío.',
       icon: Factory,
       color: 'text-yarn-green',
       bgIcon: 'bg-yarn-green/15'
